@@ -1,24 +1,22 @@
 version: 2
+
+# Monthly, one PR per ecosystem: every update (major, minor, patch) goes into a single group.
+# Security updates (off today: enable them in Settings → Code security) would arrive as their own PRs;
+# open-pull-requests-limit does not apply to them.
 updates:
   - package-ecosystem: npm
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     # Wait before proposing freshly published versions (mitigates compromised packages)
     cooldown:
       default-days: 7
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 1
     groups:
-      # Patches and minors: a single weekly PR, usually merged without touching code
-      menores:
-        applies-to: version-updates
-        update-types: [minor, patch]
-      # Security: always in its own PR, never blocked by other changes
-      seguridad:
-        applies-to: security-updates
+      all:
         patterns: ["*"]
-    # Majors arrive in individual PRs (one per package) to evaluate them separately.
-    # These are deferred on purpose: they are migrated in a planned branch, not via Dependabot.
+        update-types: [major, minor, patch]
+    # These majors are deferred on purpose: they are migrated in a planned branch, not via Dependabot.
     ignore:
       # Types aligned with the runtime (Node 22 in Dockerfile and CI): bump only together with Node
       - dependency-name: "@types/node"
@@ -35,46 +33,69 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
       default-days: 7
+    open-pull-requests-limit: 1
     groups:
-      actions:
+      all:
         patterns: ["*"]
+        update-types: [major, minor, patch]
 
   - package-ecosystem: docker
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
       default-days: 7
+    open-pull-requests-limit: 1
+    groups:
+      all:
+        patterns: ["*"]
+        update-types: [major, minor, patch]
+    ignore:
+      # Node 22 also in CI and package.json: bump only together with them
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
 
   # Agents service (Python, uv.lock)
   - package-ecosystem: uv
     directory: /apps/agents
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
       default-days: 7
+    open-pull-requests-limit: 1
     groups:
-      menores:
-        applies-to: version-updates
-        update-types: [minor, patch]
-      seguridad:
-        applies-to: security-updates
+      all:
         patterns: ["*"]
+        update-types: [major, minor, patch]
 
   - package-ecosystem: docker
     directory: /apps/agents
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
       default-days: 7
+    open-pull-requests-limit: 1
+    groups:
+      all:
+        patterns: ["*"]
+        update-types: [major, minor, patch]
+    ignore:
+      # Python versions (3.13 → 3.15 counts as "minor") are upgraded deliberately, not via Dependabot
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   # Redis and Postgres images in docker-compose.yml and docker-compose.dev.yml
   - package-ecosystem: docker-compose
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
       default-days: 7
+    open-pull-requests-limit: 1
+    groups:
+      all:
+        patterns: ["*"]
+        update-types: [major, minor, patch]
