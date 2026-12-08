@@ -124,16 +124,25 @@ También incluye utilidades: `validarRut`, `formatearRut`, `calcularDv`, `format
 ## Despliegue
 
 ```bash
-docker compose up -d --build     # backend + web en http://127.0.0.1:3001 (publícalo con un proxy inverso con TLS)
+docker compose up -d --build     # backend + web + Redis + Postgres; API en http://127.0.0.1:3001 (publícala con un proxy inverso con TLS)
 ```
 
-Funciona en cualquier servicio que corra contenedores (Railway, Render, Fly.io, Cloud Run, un VPS con Docker). Usa una sola instancia o cambia la caché en memoria (`apps/api/src/cache.ts`) por Redis si escalas a varias: si no, cada instancia gasta cuota por separado. Más detalles en [`docs/INTEGRACION.md`](docs/INTEGRACION.md).
+Requiere `REDIS_PASSWORD` y `POSTGRES_PASSWORD` en `.env`. Redis y Postgres quedan en una red interna sin salida a internet.
+
+- **Redis** (`REDIS_URL`): caché, rate limits y cuota diaria compartidos, para correr **varias instancias** sin que cada una gaste cuota por separado. Si Redis cae, la API sigue con caché en memoria.
+- **Postgres** (`DATABASE_URL`): guarda el histórico de licitaciones, órdenes de compra y compradores consultados (ya sin datos personales). Sirve para análisis y agentes sin gastar cuota, y como respaldo del detalle si Mercado Público falla o se agota la cuota. Las migraciones se aplican solas al arrancar. **Respáldalo** (`pg_dump`).
+
+Ambos son opcionales: sin ellos el backend funciona como antes, en memoria y con una sola instancia. Para desarrollo: `docker compose -f docker-compose.dev.yml up -d`. Más detalles en [`docs/INTEGRACION.md`](docs/INTEGRACION.md).
 
 ## Pruebas
 
 ```bash
-npm test          # 34 pruebas: SDK (URL, reintentos, cola, cuota, RUT, ticket oculto) y backend (caché, validación, CORS, CSP, config, errores)
+npm test          # SDK (URL, reintentos, cola, cuota, RUT, ticket oculto) y backend (caché, validación, CORS, CSP, config, errores, histórico)
 npm run typecheck
+
+# Integración con Redis y Postgres reales (se saltan si no están definidas). Usa una BD aparte: se borra.
+docker compose -f docker-compose.dev.yml exec postgres createdb -U mp mp_test
+TEST_REDIS_URL=redis://localhost:6379/15 TEST_DATABASE_URL=postgres://mp:mp_dev@localhost:5432/mp_test npm test
 ```
 
 ## Variables de entorno
@@ -149,6 +158,8 @@ npm run typecheck
 | `CLIENT_RATE_LIMIT_PER_MIN` | `120` | Peticiones por minuto por IP hacia tu backend |
 | `WEB_DIST` | — | Carpeta del build web para servirlo desde el backend |
 | `TRUST_PROXY` | — | Ponlo en `1` si estás detrás de un proxy/balanceador |
+| `REDIS_URL` | — | Redis para caché, rate limits y cuota compartidos entre instancias |
+| `DATABASE_URL` | — | Postgres para el histórico |
 | `VITE_API_URL` | vacío | URL del backend para el frontend (necesaria en la app nativa) |
 
 ## Notas y límites conocidos

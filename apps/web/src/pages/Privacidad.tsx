@@ -52,13 +52,21 @@ export default function Privacidad() {
         </dd>
         <dt>Búsquedas por RUT</dt>
         <dd>
-          Se envían a la API oficial para obtener la ficha del proveedor. No se guardan en tu dispositivo ni se escriben en los
-          registros del servidor (el RUT se oculta).
+          Se envían a la API oficial para obtener la ficha del proveedor. El resultado se mantiene solo en la memoria del servidor
+          hasta 24 horas para no repetir la consulta. No se guardan en tu dispositivo, en la base de datos ni en los registros del
+          servidor (el RUT se oculta).
+        </dd>
+        <dt>Histórico en el servidor</dt>
+        <dd>
+          El servidor conserva una copia de las licitaciones, órdenes de compra y organismos consultados para análisis y para
+          responder cuando Mercado Público no está disponible. Se guarda sin los datos de contacto indicados arriba y sin RUT ni
+          dirección de proveedores, y se elimina automáticamente tras el plazo de retención configurado (por defecto, dos años
+          desde su última actualización).
         </dd>
         <dt>Dirección IP</dt>
         <dd>
-          Se usa solo en memoria para limitar el número de consultas y proteger el servicio frente a abusos. Se descarta en un
-          plazo máximo de una hora y no se asocia a ninguna identidad.
+          Se usa solo en memoria (sin escribirse en disco) para limitar el número de consultas y proteger el servicio frente a
+          abusos. Se descarta en un plazo máximo de una hora y no se asocia a ninguna identidad.
         </dd>
         <dt>Guardadas</dt>
         <dd>Se almacenan en tu navegador o en la app (almacenamiento local). Nunca se envían al servidor.</dd>

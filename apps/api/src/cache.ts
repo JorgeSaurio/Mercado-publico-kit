@@ -1,29 +1,66 @@
-interface Entrada<T> {
+import type { Redis } from 'ioredis';
+import { CircuitoRedis, redisListo } from './redis.js';
+
+export interface ResultadoCache<T> {
   valor: T;
-  expira: number;
-  creado: number;
+  desdeCache: boolean;
+  actualizado: Date;
 }
 
+export interface EstadisticasCache {
+  tipo: 'memoria' | 'redis';
+  entradas?: number;
+  /** Solo memoria: tamaño aproximado ocupado (caracteres de JSON). */
+  tamano?: number;
+  aciertos: number;
+  fallos: number;
+  tasaAcierto: number;
+  /** Solo Redis: si la última operación contra Redis funcionó. */
+  disponible?: boolean;
+}
+
+/** Caché con TTL y deduplicación de cargas. Implementaciones: memoria (una instancia) o Redis (varias). */
+export interface Cache {
+  obtener<T>(clave: string, ttlMs: number, cargar: () => Promise<T>): Promise<ResultadoCache<T>>;
+  limpiar(): Promise<void>;
+  estadisticas(): Promise<EstadisticasCache>;
+}
+
+const tasa = (aciertos: number, fallos: number) => {
+  const total = aciertos + fallos;
+  return total ? Math.round((aciertos / total) * 1000) / 10 : 0;
+};
+
 /**
- * Caché en memoria con TTL, límite de entradas (expulsa la más antigua) y
- * deduplicación de peticiones en vuelo: si 50 usuarios piden lo mismo a la vez,
- * solo se hace UNA llamada a Mercado Público.
- *
- * Para varias instancias del backend, reemplázala por Redis con la misma interfaz.
+ * Caché en memoria con TTL, límite de entradas (LRU) y deduplicación de peticiones en vuelo:
+ * si 50 usuarios piden lo mismo a la vez, solo se hace UNA llamada a Mercado Público.
+ * Sirve para una sola instancia; con varias usa CacheRedis.
  */
-export class CacheTTL {
-  private datos = new Map<string, Entrada<unknown>>();
+export class CacheMemoria implements Cache {
+  private datos = new Map<string, { valor: unknown; expira: number; creado: number; tamano: number }>();
   private enVuelo = new Map<string, Promise<unknown>>();
   private aciertos = 0;
   private fallos = 0;
+  private tamanoTotal = 0;
 
-  constructor(private readonly maxEntradas = 500) {}
+  /**
+   * @param maxEntradas tope de entradas
+   * @param maxTamano tope aproximado de tamaño (caracteres del JSON; en heap ocupa unas 4-5 veces
+   *   más). Por defecto 15 M ≈ 70 MB, holgado bajo el mem_limit de 512 MB.
+   */
+  constructor(
+    private readonly maxEntradas = 500,
+    private readonly maxTamano = 15_000_000,
+  ) {}
 
-  async obtener<T>(
-    clave: string,
-    ttlMs: number,
-    cargar: () => Promise<T>,
-  ): Promise<{ valor: T; desdeCache: boolean; actualizado: Date }> {
+  private quitar(clave: string) {
+    const e = this.datos.get(clave);
+    if (!e) return;
+    this.tamanoTotal -= e.tamano;
+    this.datos.delete(clave);
+  }
+
+  async obtener<T>(clave: string, ttlMs: number, cargar: () => Promise<T>): Promise<ResultadoCache<T>> {
     const e = this.datos.get(clave);
     if (e && e.expira > Date.now()) {
       this.aciertos++;
@@ -46,11 +83,17 @@ export class CacheTTL {
     try {
       const valor = await p;
       const ahora = Date.now();
-      this.datos.set(clave, { valor, expira: ahora + ttlMs, creado: ahora });
-      while (this.datos.size > this.maxEntradas) {
+      const tamano = JSON.stringify(valor ?? null).length;
+      this.quitar(clave);
+      // Un valor que por sí solo supera el tope no se guarda (se responde igual)
+      if (tamano <= this.maxTamano) {
+        this.datos.set(clave, { valor, expira: ahora + ttlMs, creado: ahora, tamano });
+        this.tamanoTotal += tamano;
+      }
+      while (this.datos.size > this.maxEntradas || this.tamanoTotal > this.maxTamano) {
         const primera = this.datos.keys().next().value;
         if (primera === undefined) break;
-        this.datos.delete(primera);
+        this.quitar(primera);
       }
       return { valor, desdeCache: false, actualizado: new Date(ahora) };
     } finally {
@@ -58,17 +101,208 @@ export class CacheTTL {
     }
   }
 
-  limpiar() {
+  async limpiar() {
     this.datos.clear();
+    this.tamanoTotal = 0;
   }
 
-  estadisticas() {
-    const total = this.aciertos + this.fallos;
+  async estadisticas(): Promise<EstadisticasCache> {
     return {
+      tipo: 'memoria',
       entradas: this.datos.size,
+      tamano: this.tamanoTotal,
       aciertos: this.aciertos,
       fallos: this.fallos,
-      tasaAcierto: total ? Math.round((this.aciertos / total) * 1000) / 10 : 0,
+      tasaAcierto: tasa(this.aciertos, this.fallos),
     };
+  }
+}
+
+export interface OpcionesCacheRedis {
+  /** Prefijo de todas las claves (permite compartir un Redis entre entornos). */
+  prefijo?: string;
+  /** Cuánto dura el candado de carga (ms): debe superar lo que tarda la consulta más lenta. */
+  candadoMs?: number;
+  /** Cuánto espera una instancia a que otra termine de cargar la misma clave antes de cargarla ella. */
+  esperaMaxMs?: number;
+  /** Respaldo cuando Redis no responde (por defecto, caché en memoria). */
+  respaldo?: Cache;
+  log?: (mensaje: string) => void;
+  /** Breaker compartido con rate limits y cuota (por defecto, uno propio de 15 s). */
+  circuito?: CircuitoRedis;
+}
+
+const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Caché compartida en Redis para varias instancias del backend.
+ *
+ * - Valores en JSON con expiración nativa de Redis (PX).
+ * - Deduplicación local (mismo proceso) y distribuida: un candado SET NX hace que solo una
+ *   instancia consulte Mercado Público; las demás esperan el resultado (protege la cuota).
+ * - Si Redis falla, degrada a la caché de respaldo en memoria: la API sigue respondiendo.
+ */
+export class CacheRedis implements Cache {
+  private readonly prefijo: string;
+  private readonly candadoMs: number;
+  private readonly esperaMaxMs: number;
+  private readonly respaldo: Cache;
+  private readonly log: (m: string) => void;
+  private readonly circuito: CircuitoRedis;
+  private enVuelo = new Map<string, Promise<ResultadoCache<unknown>>>();
+  private disponible = true;
+
+  constructor(private readonly redis: Redis, o: OpcionesCacheRedis = {}) {
+    this.prefijo = o.prefijo ?? 'mp:cache:';
+    this.candadoMs = o.candadoMs ?? 45_000;
+    this.esperaMaxMs = o.esperaMaxMs ?? 35_000;
+    // El respaldo solo cubre caídas de Redis: más chico que una caché principal en memoria
+    this.respaldo = o.respaldo ?? new CacheMemoria(200, 5_000_000);
+    this.log = o.log ?? ((m) => console.warn(m));
+    this.circuito = o.circuito ?? new CircuitoRedis(redis);
+  }
+
+  private k(clave: string) {
+    return `${this.prefijo}${clave}`;
+  }
+
+  private fallo(op: string, e: unknown) {
+    if (this.disponible) this.log(`[cache] Redis no disponible (${op}): ${(e as Error)?.message ?? e}. Usando memoria.`);
+    this.disponible = false;
+    // Circuit breaker: si Redis está lento o colgado, no se le vuelve a preguntar por un rato
+    this.circuito.abrir();
+  }
+
+  /** Redis conectado y sin fallos recientes. */
+  private usable() {
+    return this.circuito.usable();
+  }
+
+  private async leer<T>(clave: string): Promise<{ valor: T; creado: number } | null> {
+    const crudo = await this.redis.get(this.k(clave));
+    this.disponible = true;
+    return crudo ? (JSON.parse(crudo) as { valor: T; creado: number }) : null;
+  }
+
+  private contar(campo: 'aciertos' | 'fallos') {
+    this.redis.hincrby(`${this.prefijo}__stats`, campo, 1).catch(() => undefined);
+  }
+
+  async obtener<T>(clave: string, ttlMs: number, cargar: () => Promise<T>): Promise<ResultadoCache<T>> {
+    // Sin conexión lista o con fallos recientes se va directo a memoria, sin esperar timeouts
+    if (!this.usable()) {
+      if (!redisListo(this.redis)) this.fallo('desconectado', new Error(this.redis.status));
+      return this.respaldo.obtener(clave, ttlMs, cargar);
+    }
+    let guardado: { valor: T; creado: number } | null;
+    try {
+      guardado = await this.leer<T>(clave);
+    } catch (e) {
+      this.fallo('get', e);
+      return this.respaldo.obtener(clave, ttlMs, cargar);
+    }
+    if (guardado) {
+      this.contar('aciertos');
+      return { valor: guardado.valor, desdeCache: true, actualizado: new Date(guardado.creado) };
+    }
+
+    const pendiente = this.enVuelo.get(clave) as Promise<ResultadoCache<T>> | undefined;
+    if (pendiente) {
+      const r = await pendiente;
+      return { ...r, desdeCache: true };
+    }
+
+    const p = this.cargarConCandado(clave, ttlMs, cargar);
+    this.enVuelo.set(clave, p);
+    try {
+      return await p;
+    } finally {
+      this.enVuelo.delete(clave);
+    }
+  }
+
+  private async cargarConCandado<T>(clave: string, ttlMs: number, cargar: () => Promise<T>): Promise<ResultadoCache<T>> {
+    const candado = this.k(`__lock:${clave}`);
+    const token = `${process.pid}:${Math.random().toString(36).slice(2)}`;
+    let tengoCandado = true;
+    try {
+      tengoCandado = (await this.redis.set(candado, token, 'PX', this.candadoMs, 'NX')) === 'OK';
+      if (tengoCandado) {
+        // Doble verificación: otra instancia pudo terminar de cargar y soltar el candado
+        // entre nuestra lectura y el SET NX.
+        const g = await this.leer<T>(clave);
+        if (g) {
+          await this.soltar(candado, token);
+          this.contar('aciertos');
+          return { valor: g.valor, desdeCache: true, actualizado: new Date(g.creado) };
+        }
+      }
+    } catch (e) {
+      this.fallo('lock', e);
+    }
+
+    if (!tengoCandado) {
+      // Otra instancia ya está consultando: esperar su resultado en vez de gastar cuota
+      const limite = Date.now() + this.esperaMaxMs;
+      let pausa = 50;
+      while (Date.now() < limite) {
+        await esperar(pausa);
+        pausa = Math.min(pausa * 2, 500);
+        try {
+          const g = await this.leer<T>(clave);
+          if (g) {
+            this.contar('aciertos');
+            return { valor: g.valor, desdeCache: true, actualizado: new Date(g.creado) };
+          }
+          if (!(await this.redis.exists(candado))) break; // la otra instancia falló: cargar aquí
+        } catch (e) {
+          this.fallo('wait', e);
+          break;
+        }
+      }
+    }
+
+    this.contar('fallos');
+    try {
+      const valor = await cargar();
+      const creado = Date.now();
+      try {
+        await this.redis.set(this.k(clave), JSON.stringify({ valor, creado }), 'PX', ttlMs);
+      } catch (e) {
+        this.fallo('set', e);
+      }
+      return { valor, desdeCache: false, actualizado: new Date(creado) };
+    } finally {
+      if (tengoCandado) void this.soltar(candado, token);
+    }
+  }
+
+  /** Libera el candado solo si sigue siendo nuestro. */
+  private soltar(candado: string, token: string) {
+    return this.redis
+      .eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0", 1, candado, token)
+      .catch(() => undefined);
+  }
+
+  async limpiar() {
+    await this.respaldo.limpiar();
+    let cursor = '0';
+    do {
+      const [sig, claves] = await this.redis.scan(cursor, 'MATCH', `${this.prefijo}*`, 'COUNT', 500);
+      if (claves.length) await this.redis.del(...claves);
+      cursor = sig;
+    } while (cursor !== '0');
+  }
+
+  async estadisticas(): Promise<EstadisticasCache> {
+    try {
+      const s = await this.circuito.ejecutar((r) => r.hgetall(`${this.prefijo}__stats`));
+      const aciertos = Number(s.aciertos ?? 0);
+      const fallos = Number(s.fallos ?? 0);
+      this.disponible = true;
+      return { tipo: 'redis', aciertos, fallos, tasaAcierto: tasa(aciertos, fallos), disponible: true };
+    } catch {
+      return { ...(await this.respaldo.estadisticas()), tipo: 'redis', disponible: false };
+    }
   }
 }

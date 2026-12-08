@@ -103,6 +103,53 @@ describe('MercadoPublicoClient', () => {
     expect(c.estadoCuota()).toMatchObject({ usadas: 2, restantes: 0 });
   });
 
+  it('comparte la cuota entre instancias con almacenCuota', async () => {
+    const usadasPorDia = new Map<string, number>();
+    const almacenCuota = {
+      incrementar: async (dia: string) => {
+        const n = (usadasPorDia.get(dia) ?? 0) + 1;
+        usadasPorDia.set(dia, n);
+        return n;
+      },
+      leer: async (dia: string) => usadasPorDia.get(dia) ?? 0,
+    };
+    const fetchMock = vi.fn(async () => ok(listado([])));
+    const a = crear(fetchMock as any, { limiteDiario: 3, almacenCuota });
+    const b = crear(fetchMock as any, { limiteDiario: 3, almacenCuota });
+    await a.licitacionesActivas();
+    await b.licitacionesActivas();
+    await a.licitacionesActivas();
+    // la cuarta, en otra instancia, ya supera el límite compartido y no llega a la API
+    await expect(b.licitacionesActivas()).rejects.toBeInstanceOf(CuotaAgotadaError);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(await b.sincronizarCuota()).toMatchObject({ limite: 3, restantes: 0 });
+  });
+
+  it('si el almacén pierde la clave, lo gastado localmente sigue contando', async () => {
+    let total = 0;
+    const almacenCuota = { incrementar: async () => ++total, leer: async () => total };
+    const c = crear((async () => ok(listado([]))) as any, { limiteDiario: 2, almacenCuota });
+    await c.licitacionesActivas();
+    await c.licitacionesActivas();
+    total = 0; // Redis expulsó o reinició la clave
+    await expect(c.licitacionesActivas()).rejects.toBeInstanceOf(CuotaAgotadaError);
+  });
+
+  it('si almacenCuota falla sigue con el contador local', async () => {
+    const almacenCuota = {
+      incrementar: async () => {
+        throw new Error('redis caído');
+      },
+      leer: async () => {
+        throw new Error('redis caído');
+      },
+    };
+    const c = crear((async () => ok(listado([]))) as any, { limiteDiario: 1, almacenCuota });
+    await c.licitacionesActivas();
+    await expect(c.licitacionesActivas()).rejects.toBeInstanceOf(CuotaAgotadaError);
+    expect(await c.sincronizarCuota()).toMatchObject({ usadas: 1 });
+  });
+
   it('busca proveedor enviando el RUT con puntos y guion', async () => {
     const fetchMock = vi.fn(async () =>
       ok({ Cantidad: 1, FechaCreacion: '', listaEmpresas: [{ CodigoEmpresa: '17793', NombreEmpresa: 'ACME' }] }),

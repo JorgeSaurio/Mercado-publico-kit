@@ -5,10 +5,19 @@ services:
       # Solo localhost: publica hacia internet a través de un proxy inverso con TLS (nginx, Caddy, Traefik…)
       - "127.0.0.1:3001:3001"
     env_file: .env
-    # environment:
+    environment:
+      # Se arman con las contraseñas del .env (usa valores hexadecimales: openssl rand -hex 24)
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Define REDIS_PASSWORD en .env}@redis:6379/0
+      DATABASE_URL: postgres://mp:${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}@postgres:5432/mercado_publico
       # Actívalo SOLO si hay un proxy (Nginx, Traefik, Cloud Run…) delante y el puerto 3001 no está expuesto
       # a internet. Si no, cualquiera puede falsificar X-Forwarded-For y saltarse el rate limit.
       # TRUST_PROXY: "1"
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    networks: [publica, interna]
     restart: unless-stopped
     # Endurecimiento del contenedor
     read_only: true
@@ -20,3 +29,73 @@ services:
       - no-new-privileges:true
     pids_limit: 200
     mem_limit: 512m
+
+  # Caché, rate limits y cuota compartidos. Solo datos efímeros (todo con TTL): no necesita disco.
+  redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?Define REDIS_PASSWORD en .env}
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 256mb
+      # Al llenarse expulsa las claves con TTL MENOS FRECUENTADAS: entradas de caché poco pedidas antes que
+      # los contadores de cuota y rate limit (se tocan en cada petición). Aun si se perdiera la clave de
+      # cuota, el SDK no retrocede su contador local.
+      - --maxmemory-policy
+      - volatile-lfu
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks: [interna]
+    restart: unless-stopped
+    # Usuario redis de la imagen: arranca sin root, así no necesita CHOWN/SETUID
+    user: "999:1000"
+    read_only: true
+    tmpfs:
+      - /data:uid=999,gid=1000
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 100
+    mem_limit: 320m
+
+  # Histórico de licitaciones, órdenes de compra y compradores
+  postgres:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment:
+      POSTGRES_USER: mp
+      POSTGRES_DB: mercado_publico
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mp -d mercado_publico"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks: [interna]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 200
+    mem_limit: 1g
+    shm_size: 128m
+
+networks:
+  publica: {}
+  # Sin salida a internet: Redis y Postgres solo son alcanzables desde el backend
+  interna:
+    internal: true
+
+volumes:
+  pgdata: {}

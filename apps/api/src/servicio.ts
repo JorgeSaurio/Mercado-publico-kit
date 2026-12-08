@@ -1,6 +1,8 @@
 import {
   CODIGOS_ESTADO_LICITACION,
   CODIGOS_ESTADO_OC,
+  CuotaAgotadaError,
+  MercadoPublicoError,
   formatearFechaMP,
   hoyEnChile,
   limpiarRut,
@@ -9,7 +11,8 @@ import {
   type Licitacion,
   type OrdenCompra,
 } from '@mp/sdk';
-import { CacheTTL } from './cache.js';
+import { CacheMemoria, type Cache, type ResultadoCache } from './cache.js';
+import type { Guardado, Repositorio } from './db.js';
 import type { FuenteDatos } from './fuente.js';
 
 const MIN = 60_000;
@@ -55,11 +58,58 @@ function paginar<T>(items: T[], pagina: number, porPagina: number) {
 export type LicitacionResumen = Licitacion & { EstadoNombre: string };
 export type OrdenCompraResumen = OrdenCompra & { EstadoNombre: string };
 
-export class ServicioMercadoPublico {
-  readonly cache: CacheTTL;
+export interface OpcionesServicio {
+  /** Caché de respuestas (memoria por defecto; Redis para varias instancias). */
+  cache?: Cache;
+  /** Histórico en Postgres (opcional): se guarda lo consultado y sirve de respaldo del detalle. */
+  repo?: Repositorio;
+}
 
-  constructor(private readonly fuente: FuenteDatos, cache = new CacheTTL()) {
-    this.cache = cache;
+/** Errores en los que conviene servir el histórico guardado: cuota agotada o falla de Mercado Público. */
+function esFallaDeFuente(e: unknown) {
+  if (e instanceof CuotaAgotadaError) return true;
+  return e instanceof MercadoPublicoError && (e.status === undefined || e.status >= 500 || e.reintentable === true);
+}
+
+export class ServicioMercadoPublico {
+  readonly cache: Cache;
+  /** Las búsquedas por RUT (posible persona natural) nunca salen de la memoria de este proceso. */
+  private readonly cacheLocal = new CacheMemoria(1_000, 5_000_000);
+  private readonly repo?: Repositorio;
+  private escriturasPendientes = new Set<Promise<void>>();
+
+  constructor(private readonly fuente: FuenteDatos, opciones: OpcionesServicio = {}) {
+    this.cache = opciones.cache ?? new CacheMemoria();
+    this.repo = opciones.repo;
+  }
+
+  /** Guarda en Postgres sin demorar la respuesta; un error de la base no afecta al usuario. */
+  private persistir(escribir: (r: Repositorio) => Promise<void>) {
+    if (!this.repo) return;
+    const p = escribir(this.repo)
+      .catch((e) => console.error(`[db] no se pudo guardar: ${(e as Error)?.message ?? e}`))
+      .finally(() => this.escriturasPendientes.delete(p));
+    this.escriturasPendientes.add(p);
+  }
+
+  /** Espera las escrituras en curso (para apagar el proceso sin perder datos, y para tests). */
+  async esperarEscrituras() {
+    await Promise.all([...this.escriturasPendientes]);
+  }
+
+  /** Si la fuente falló, intenta servir la copia guardada en Postgres; si no hay, relanza el error. */
+  private async conRespaldo<T>(
+    consulta: () => Promise<ResultadoCache<T | null>>,
+    respaldo: (r: Repositorio) => Promise<Guardado<T> | null>,
+  ): Promise<ResultadoCache<T | null>> {
+    try {
+      return await consulta();
+    } catch (e) {
+      if (!this.repo || !esFallaDeFuente(e)) throw e;
+      const g = await respaldo(this.repo).catch(() => null);
+      if (!g) throw e;
+      return { valor: g.valor, desdeCache: true, actualizado: g.actualizado };
+    }
   }
 
   private ttlLista(fecha?: string) {
@@ -75,16 +125,18 @@ export class ServicioMercadoPublico {
       : `lic:${f.fecha ?? 'hoy'}:${f.estado ?? ''}:${f.organismo ?? ''}:${f.proveedor ?? ''}`;
     const ttl = soloActivas ? TTL.activas : this.ttlLista(f.fecha);
 
-    const { valor, desdeCache, actualizado } = await this.cache.obtener(clave, ttl, () =>
-      soloActivas
-        ? this.fuente.licitacionesActivas()
-        : this.fuente.listarLicitaciones({
+    const { valor, desdeCache, actualizado } = await this.cache.obtener(clave, ttl, async () => {
+      const r = soloActivas
+        ? await this.fuente.licitacionesActivas()
+        : await this.fuente.listarLicitaciones({
             fecha: f.fecha,
             estado: f.estado,
             codigoOrganismo: f.organismo,
             codigoProveedor: f.proveedor,
-          }),
-    );
+          });
+      this.persistir((repo) => repo.guardarLicitaciones(r.Listado ?? []));
+      return r;
+    });
 
     let items: LicitacionResumen[] = (valor.Listado ?? []).map((l) => ({
       ...l,
@@ -117,8 +169,14 @@ export class ServicioMercadoPublico {
   }
 
   async licitacion(codigo: string) {
-    return this.cache.obtener(`lic:det:${codigo}`, TTL.detalle, async () =>
-      minimizarLicitacion(await this.fuente.obtenerLicitacion(codigo)),
+    return this.conRespaldo(
+      () =>
+        this.cache.obtener(`lic:det:${codigo}`, TTL.detalle, async () => {
+          const l = minimizarLicitacion(await this.fuente.obtenerLicitacion(codigo));
+          if (l) this.persistir((repo) => repo.guardarLicitacionDetalle(licitacionParaHistorico(l)));
+          return l;
+        }),
+      (repo) => repo.licitacionDetalle(codigo),
     );
   }
 
@@ -126,14 +184,16 @@ export class ServicioMercadoPublico {
 
   async buscarOrdenes(f: FiltrosBusqueda<EstadoOrdenCompra>): Promise<Pagina<OrdenCompraResumen>> {
     const clave = `oc:${f.fecha ?? 'hoy'}:${f.estado ?? ''}:${f.organismo ?? ''}:${f.proveedor ?? ''}`;
-    const { valor, desdeCache, actualizado } = await this.cache.obtener(clave, this.ttlLista(f.fecha), () =>
-      this.fuente.listarOrdenesCompra({
+    const { valor, desdeCache, actualizado } = await this.cache.obtener(clave, this.ttlLista(f.fecha), async () => {
+      const r = await this.fuente.listarOrdenesCompra({
         fecha: f.fecha,
         estado: f.estado,
         codigoOrganismo: f.organismo,
         codigoProveedor: f.proveedor,
-      }),
-    );
+      });
+      this.persistir((repo) => repo.guardarOrdenes(r.Listado ?? []));
+      return r;
+    });
 
     let items: OrdenCompraResumen[] = (valor.Listado ?? []).map((o) => ({
       ...o,
@@ -155,21 +215,29 @@ export class ServicioMercadoPublico {
   }
 
   async ordenCompra(codigo: string) {
-    return this.cache.obtener(`oc:det:${codigo}`, TTL.detalle, async () =>
-      minimizarOrden(await this.fuente.obtenerOrdenCompra(codigo)),
+    return this.conRespaldo(
+      () =>
+        this.cache.obtener(`oc:det:${codigo}`, TTL.detalle, async () => {
+          const o = minimizarOrden(await this.fuente.obtenerOrdenCompra(codigo));
+          if (o) this.persistir((repo) => repo.guardarOrdenDetalle(ordenParaHistorico(o)));
+          return o;
+        }),
+      (repo) => repo.ordenDetalle(codigo),
     );
   }
 
   // ─── Empresas ────────────────────────────────────────────────────
 
   async proveedor(rut: string) {
-    return this.cache.obtener(`prov:${limpiarRut(rut)}`, TTL.proveedor, () => this.fuente.buscarProveedor(rut));
+    return this.cacheLocal.obtener(`prov:${limpiarRut(rut)}`, TTL.proveedor, () => this.fuente.buscarProveedor(rut));
   }
 
   async compradores(q: string | undefined, pagina: number, porPagina: number) {
-    const { valor, desdeCache, actualizado } = await this.cache.obtener('compradores', TTL.compradores, () =>
-      this.fuente.buscarCompradores(),
-    );
+    const { valor, desdeCache, actualizado } = await this.cache.obtener('compradores', TTL.compradores, async () => {
+      const r = await this.fuente.buscarCompradores();
+      this.persistir((repo) => repo.guardarCompradores(r));
+      return r;
+    });
     let items = valor;
     if (q) {
       const terminos = norm(q).split(/\s+/).filter(Boolean);
@@ -185,8 +253,13 @@ export class ServicioMercadoPublico {
     };
   }
 
-  estado() {
-    return { cuota: this.fuente.estadoCuota(), cache: this.cache.estadisticas() };
+  async estado() {
+    const [cuota, cache, db] = await Promise.all([
+      this.fuente.sincronizarCuota ? this.fuente.sincronizarCuota() : this.fuente.estadoCuota(),
+      this.cache.estadisticas(),
+      this.repo ? this.repo.disponible() : undefined,
+    ]);
+    return { cuota, cache, ...(db === undefined ? {} : { db: { disponible: db } }) };
   }
 }
 
@@ -227,6 +300,30 @@ export function minimizarOrden(o: OrdenCompra | null): OrdenCompra | null {
     Comprador: sinCampos(o.Comprador, CAMPOS_PERSONALES_COMPRADOR),
     Proveedor: sinCampos(o.Proveedor, CAMPOS_PERSONALES_PROVEEDOR),
   };
+}
+
+// ─── Copia para el histórico (Postgres) ─────────────────────────────
+//
+// La respuesta en vivo muestra el registro público tal como lo publica ChileCompra (ya sin
+// contactos). La copia que se conserva por más tiempo va además sin RUT ni dirección de
+// proveedores, que pueden ser personas naturales: para analizar basta el código de proveedor
+// de Mercado Público y su nombre.
+
+export function licitacionParaHistorico(l: Licitacion): Licitacion {
+  if (!l.Items?.Listado) return l;
+  return {
+    ...l,
+    Items: {
+      ...l.Items,
+      Listado: l.Items.Listado.map((it) =>
+        it.Adjudicacion ? { ...it, Adjudicacion: sinCampos(it.Adjudicacion, ['RutProveedor']) ?? null } : it,
+      ),
+    },
+  };
+}
+
+export function ordenParaHistorico(o: OrdenCompra): OrdenCompra {
+  return { ...o, Proveedor: sinCampos(o.Proveedor, ['RutSucursal', 'Direccion']) };
 }
 
 /** Valida que una fecha YYYY-MM-DD exista (reutiliza la validación del SDK). */

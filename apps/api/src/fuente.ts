@@ -11,4 +11,5 @@ export type FuenteDatos = Pick<
   | 'buscarProveedor'
   | 'buscarCompradores'
   | 'estadoCuota'
->;
+> &
+  Partial<Pick<MercadoPublicoClient, 'sincronizarCuota'>>;

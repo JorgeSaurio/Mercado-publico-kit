@@ -1,0 +1,25 @@
+# Redis y Postgres para desarrollo local (npm run dev), expuestos solo en localhost.
+#   docker compose -f docker-compose.dev.yml up -d
+# y en .env:
+#   REDIS_URL=redis://localhost:6379/0
+#   DATABASE_URL=postgres://mp:mp_dev@localhost:5432/mercado_publico
+services:
+  redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:6379:6379"
+
+  postgres:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment:
+      POSTGRES_USER: mp
+      POSTGRES_PASSWORD: mp_dev
+      POSTGRES_DB: mercado_publico
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata-dev:/var/lib/postgresql/data
+
+volumes:
+  pgdata-dev: {}

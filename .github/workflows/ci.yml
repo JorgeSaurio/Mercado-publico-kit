@@ -6,6 +6,22 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # Redis y Postgres para los tests de integración (imágenes fijadas por digest)
+    services:
+      redis:
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: mp_test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      TEST_REDIS_URL: redis://localhost:6379/15
+      TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/mp_test
     steps:
       # Actions fijadas por SHA (un tag puede moverse si el repo de la action es comprometido)
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -1,7 +1,7 @@
 import compression from 'compression';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { rateLimit } from 'express-rate-limit';
+import { rateLimit, type Options as OpcionesRateLimit, type Store } from 'express-rate-limit';
 import helmet from 'helmet';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -29,6 +29,11 @@ export interface OpcionesApp {
   modoMock?: boolean;
   /** Token para ver el detalle de /estado (cuota exacta y caché). Sin token solo se publica el porcentaje. */
   tokenAdmin?: string;
+  /**
+   * Crea el almacén de cada rate limit (p. ej. Redis) para que los límites se compartan entre
+   * instancias. Sin él, cada proceso cuenta en memoria. `prefijo` distingue cada limitador.
+   */
+  crearStoreRateLimit?: (prefijo: string) => Store;
 }
 
 // ─── Esquemas de validación ───────────────────────────────────────
@@ -110,6 +115,15 @@ export function crearApp(o: OpcionesApp) {
   const { servicio } = o;
   const app = express();
 
+  /** Rate limit con almacén compartido si existe (el store se encarga de no quedar abierto si Redis cae). */
+  const limitador = (prefijo: string, opciones: Partial<OpcionesRateLimit>) =>
+    rateLimit({
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      ...(o.crearStoreRateLimit ? { store: o.crearStoreRateLimit(prefijo) } : {}),
+      ...opciones,
+    });
+
   if (o.trustProxy) app.set('trust proxy', /^\d+$/.test(o.trustProxy) ? Number(o.trustProxy) : o.trustProxy);
   app.disable('x-powered-by');
   app.use(
@@ -157,11 +171,9 @@ export function crearApp(o: OpcionesApp) {
     }),
   );
   api.use(
-    rateLimit({
+    limitador('general', {
       windowMs: 60_000,
       limit: o.rateLimitPorMinuto ?? 120,
-      standardHeaders: 'draft-7',
-      legacyHeaders: false,
       message: { error: 'Demasiadas peticiones. Espera un momento e intenta de nuevo.' },
     }),
   );
@@ -170,11 +182,9 @@ export function crearApp(o: OpcionesApp) {
    * Límite por COSTO: solo cuentan las respuestas que no salieron de caché (las que gastan cuota
    * del ticket). Evita que un cliente agote las 10.000 peticiones diarias variando fecha/organismo/código.
    */
-  const limiteCosto = rateLimit({
+  const limiteCosto = limitador('costo', {
     windowMs: 60 * 60_000,
     limit: o.limiteConsultasNuevasPorHora ?? 150,
-    standardHeaders: 'draft-7',
-    legacyHeaders: false,
     skipSuccessfulRequests: true,
     // "exitosa" = no costó cuota (hit de caché o rechazada por validación antes de llegar a la API)
     requestWasSuccessful: (_req, res) => res.getHeader('X-Cache') === 'HIT' || res.statusCode === 400,
@@ -188,21 +198,19 @@ export function crearApp(o: OpcionesApp) {
   });
 
   // Intentos fallidos de token de admin por IP: frena la fuerza bruta sobre ADMIN_TOKEN
-  const limiteAdmin = rateLimit({
+  const limiteAdmin = limitador('admin', {
     windowMs: 15 * 60_000,
     limit: 10,
-    standardHeaders: 'draft-7',
-    legacyHeaders: false,
     skipSuccessfulRequests: true,
     // Solo cuenta si se envió Authorization y no resultó válido
     requestWasSuccessful: (req) => !req.get('authorization') || esAdmin(req, o.tokenAdmin),
     message: { error: 'Demasiados intentos de autenticación. Intenta más tarde.' },
   });
 
-  api.get('/estado', limiteAdmin, (req, res) => {
+  api.get('/estado', limiteAdmin, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const modo = o.modoMock ? 'mock' : 'real';
-    const estado = servicio.estado();
+    const estado = await servicio.estado();
     if (esAdmin(req, o.tokenAdmin)) {
       res.json({ modo, ...estado });
       return;

@@ -27,6 +27,19 @@ export interface OpcionesCliente {
   fetch?: typeof fetch;
   /** Se llama después de cada petición real a la API (para métricas/logs). */
   onPeticion?: (info: { url: string; ms: number; ok: boolean; intento: number }) => void;
+  /**
+   * Contador de cuota compartido (p. ej. Redis) para que varias instancias que usan el mismo
+   * ticket no superen juntas el límite diario. Si falla, el cliente sigue con su contador local.
+   */
+  almacenCuota?: AlmacenCuota;
+}
+
+/** Contador diario compartido entre procesos. `dia` es 'YYYY-MM-DD' en hora de Chile. */
+export interface AlmacenCuota {
+  /** Suma una petición al día y devuelve el total usado (incluida esta). */
+  incrementar(dia: string): Promise<number>;
+  /** Total usado en el día. */
+  leer(dia: string): Promise<number>;
 }
 
 export interface EstadoCuota {
@@ -53,6 +66,7 @@ export class MercadoPublicoClient {
   private readonly limiteDiario: number;
   private readonly fetchImpl: typeof fetch;
   private readonly onPeticion?: OpcionesCliente['onPeticion'];
+  private readonly almacenCuota?: AlmacenCuota;
 
   private cola: Promise<unknown> = Promise.resolve();
   private ultimaPeticion = 0;
@@ -70,6 +84,7 @@ export class MercadoPublicoClient {
     this.limiteDiario = opciones.limiteDiario ?? MP_DAILY_LIMIT;
     this.fetchImpl = opciones.fetch ?? globalThis.fetch.bind(globalThis);
     this.onPeticion = opciones.onPeticion;
+    this.almacenCuota = opciones.almacenCuota;
   }
 
   // ─── Licitaciones ────────────────────────────────────────────────
@@ -139,6 +154,45 @@ export class MercadoPublicoClient {
     };
   }
 
+  /** Actualiza el contador local con el compartido (si hay `almacenCuota`) y devuelve el estado. */
+  async sincronizarCuota(): Promise<EstadoCuota> {
+    this.renovarCuotaSiCambioDia();
+    if (this.almacenCuota) {
+      const dia = this.cuota.dia;
+      try {
+        const usadas = await this.almacenCuota.leer(dia);
+        if (this.cuota.dia === dia) this.cuota.usadas = Math.max(this.cuota.usadas, usadas);
+      } catch {
+        // sin almacén disponible se informa el contador local
+      }
+    }
+    return this.estadoCuota();
+  }
+
+  /** Reserva una petición de la cuota diaria; lanza CuotaAgotadaError si no queda. */
+  private async reservarCuota() {
+    this.renovarCuotaSiCambioDia();
+    if (this.cuota.usadas >= this.limiteDiario) throw new CuotaAgotadaError(this.limiteDiario);
+    if (this.almacenCuota) {
+      const dia = this.cuota.dia;
+      let total: number | undefined;
+      try {
+        total = await this.almacenCuota.incrementar(dia);
+      } catch {
+        // almacén caído: se sigue con el contador local para no detener el servicio
+      }
+      if (total !== undefined) {
+        // El contador local nunca retrocede: si el almacén pierde la clave (expulsión, reinicio),
+        // lo ya gastado por esta instancia sigue contando.
+        const usadas = Math.max(this.cuota.dia === dia ? this.cuota.usadas + 1 : 1, total);
+        if (this.cuota.dia === dia) this.cuota.usadas = usadas;
+        if (usadas > this.limiteDiario) throw new CuotaAgotadaError(this.limiteDiario);
+        return;
+      }
+    }
+    this.cuota.usadas++;
+  }
+
   // ─── Núcleo HTTP ─────────────────────────────────────────────────
 
   private paramsListado(f: FiltrosListado<string>): Record<string, string> {
@@ -189,6 +243,7 @@ export class MercadoPublicoClient {
 
     const espera = this.ultimaPeticion + this.intervaloMinimoMs - Date.now();
     if (espera > 0) await esperar(espera);
+    await this.reservarCuota();
 
     const url = new URL(`${this.baseUrl}/${ruta}`);
     for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
@@ -198,7 +253,6 @@ export class MercadoPublicoClient {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
     const t0 = Date.now();
-    this.cuota.usadas++;
     let ok = false;
 
     try {
