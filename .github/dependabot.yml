@@ -4,23 +4,23 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    # Espera antes de proponer versiones recién publicadas (mitiga paquetes comprometidos)
+    # Wait before proposing freshly published versions (mitigates compromised packages)
     cooldown:
       default-days: 7
     open-pull-requests-limit: 10
     groups:
-      # Parches y minors: un solo PR semanal, normalmente se mergea sin tocar código
+      # Patches and minors: a single weekly PR, usually merged without touching code
       menores:
         applies-to: version-updates
         update-types: [minor, patch]
-      # Seguridad: siempre en un PR propio, nunca bloqueado por otros cambios
+      # Security: always in its own PR, never blocked by other changes
       seguridad:
         applies-to: security-updates
         patterns: ["*"]
-    # Los majors llegan en PR individuales (uno por paquete) para evaluarlos por separado.
-    # Estos se aplazan a propósito: se migran en una rama planificada, no vía Dependabot.
+    # Majors arrive in individual PRs (one per package) to evaluate them separately.
+    # These are deferred on purpose: they are migrated in a planned branch, not via Dependabot.
     ignore:
-      # Tipos alineados al runtime (Node 22 en Dockerfile y CI): subir solo junto con Node
+      # Types aligned with the runtime (Node 22 in Dockerfile and CI): bump only together with Node
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
       - dependency-name: "react"
@@ -49,7 +49,7 @@ updates:
     cooldown:
       default-days: 7
 
-  # Servicio de agentes (Python, uv.lock)
+  # Agents service (Python, uv.lock)
   - package-ecosystem: uv
     directory: /apps/agents
     schedule:
@@ -71,7 +71,7 @@ updates:
     cooldown:
       default-days: 7
 
-  # Imágenes de Redis y Postgres en docker-compose.yml y docker-compose.dev.yml
+  # Redis and Postgres images in docker-compose.yml and docker-compose.dev.yml
   - package-ecosystem: docker-compose
     directory: /
     schedule:

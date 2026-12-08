@@ -1,84 +1,84 @@
 import { Redis, ReplyError } from 'ioredis';
-import type { AlmacenCuota } from '@mp/sdk';
+import type { QuotaStore } from '@mp/sdk';
 
 /**
- * Cliente Redis configurado para fallar rápido: si Redis cae, cada comando falla tras un
- * reintento de conexión o 2 s como máximo, y la API degrada a memoria en vez de quedarse colgada.
- * La cola offline se mantiene para los comandos enviados mientras la conexión inicial se abre.
+ * Redis client configured to fail fast: if Redis goes down, each command fails after one
+ * connection retry or 2 s at most, and the API degrades to memory instead of hanging.
+ * The offline queue is kept for commands sent while the initial connection opens.
  */
-export function crearRedis(url: string) {
+export function createRedis(url: string) {
   const redis = new Redis(url, {
     maxRetriesPerRequest: 1,
     commandTimeout: 2_000,
     connectTimeout: 5_000,
-    // reconexión con backoff hasta 5 s
-    retryStrategy: (intentos) => Math.min(intentos * 200, 5_000),
+    // reconnect with backoff up to 5 s
+    retryStrategy: (attempts) => Math.min(attempts * 200, 5_000),
     lazyConnect: false,
   });
-  let avisado = false;
+  let warned = false;
   redis.on('error', (e) => {
-    if (!avisado) console.warn(`[redis] ${e.message}`);
-    avisado = true;
+    if (!warned) console.warn(`[redis] ${e.message}`);
+    warned = true;
   });
   redis.on('ready', () => {
-    if (avisado) console.log('[redis] conexión recuperada');
-    avisado = false;
+    if (warned) console.log('[redis] connection recovered');
+    warned = false;
   });
   return redis;
 }
 
-/** true si la conexión está lista; si no, conviene ir directo al respaldo en memoria (sin esperar timeouts). */
-export const redisListo = (redis: Redis) => redis.status === 'ready';
+/** true if the connection is ready; otherwise it is better to go straight to the in-memory fallback (without waiting for timeouts). */
+export const redisReady = (redis: Redis) => redis.status === 'ready';
 
 /**
- * Circuit breaker único para todo lo que usa Redis (caché, rate limits, cuota).
- * Si Redis está desconectado, o colgado (conectado pero sin responder: status sigue en 'ready'),
- * el primer comando que falle o expire abre el circuito y, durante `pausaMs`, todos los usuarios
- * van directo a su respaldo en memoria sin esperar el timeout de 2 s.
+ * Single circuit breaker for everything that uses Redis (cache, rate limits, quota).
+ * If Redis is disconnected, or hung (connected but not answering: status stays 'ready'),
+ * the first command that fails or times out opens the circuit and, for `pauseMs`, every user
+ * goes straight to their in-memory fallback without waiting for the 2 s timeout.
  */
-export class CircuitoRedis {
-  private abiertoHasta = 0;
+export class RedisCircuit {
+  private openUntil = 0;
 
   constructor(
     readonly redis: Redis,
-    private readonly pausaMs = 15_000,
+    private readonly pauseMs = 15_000,
   ) {}
 
   usable() {
-    return redisListo(this.redis) && Date.now() >= this.abiertoHasta;
+    return redisReady(this.redis) && Date.now() >= this.openUntil;
   }
 
-  abrir() {
-    this.abiertoHasta = Date.now() + this.pausaMs;
+  open() {
+    this.openUntil = Date.now() + this.pauseMs;
   }
 
   /**
-   * Ejecuta contra Redis si el circuito está cerrado. Si Redis no responde (timeout, conexión),
-   * abre el circuito; si Redis respondió con un error (ReplyError: comando inválido, tipo de
-   * clave incorrecto…), Redis está sano y solo se relanza.
+   * Runs against Redis if the circuit is closed. If Redis does not respond (timeout, connection),
+   * it opens the circuit; if Redis answered with an error (ReplyError: invalid command, wrong key
+   * type…), Redis is healthy and the error is only re-thrown.
    */
-  async ejecutar<T>(fn: (redis: Redis) => Promise<T>): Promise<T> {
-    if (!this.usable()) throw new Error('Redis no disponible (circuito abierto)');
+  async run<T>(fn: (redis: Redis) => Promise<T>): Promise<T> {
+    if (!this.usable()) throw new Error('Redis unavailable (circuit open)');
     try {
       return await fn(this.redis);
     } catch (e) {
-      if (!(e instanceof ReplyError)) this.abrir();
+      if (!(e instanceof ReplyError)) this.open();
       throw e;
     }
   }
 }
 
-/** Contador diario de cuota del ticket compartido entre instancias (expira a las 48 h). */
-export function almacenCuotaRedis(circuito: CircuitoRedis, prefijo = 'mp:cuota:'): AlmacenCuota {
+/** Daily ticket quota counter shared between instances (expires after 48 h). */
+export function redisQuotaStore(circuit: RedisCircuit, prefix = 'mp:quota:'): QuotaStore {
   return {
-    incrementar: (dia) =>
-      circuito.ejecutar(async (redis) => {
-        const clave = `${prefijo}${dia}`;
-        const r = await redis.multi().incr(clave).expire(clave, 172_800).exec();
-        const [err, total] = r?.[0] ?? [new Error('Transacción Redis abortada'), null];
+    increment: (day) =>
+      circuit.run(async (redis) => {
+        const key = `${prefix}${day}`;
+        const r = await redis.multi().incr(key).expire(key, 172_800).exec();
+        const [err, total] = r?.[0] ?? [new Error('Redis transaction aborted'), null];
         if (err) throw err;
         return Number(total);
       }),
-    leer: (dia) => circuito.ejecutar(async (redis) => Number((await redis.get(`${prefijo}${dia}`)) ?? 0)),
+    read: (day) => circuit.run(async (redis) => Number((await redis.get(`${prefix}${day}`)) ?? 0)),
   };
 }

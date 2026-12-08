@@ -1,22 +1,23 @@
 /**
- * Tipos de las respuestas de la API de Mercado Público.
+ * Types for the Mercado Público API responses.
  *
- * La API no publica un esquema formal: estos tipos reflejan los campos observados.
- * Todo campo opcional (`?`) puede venir ausente o en `null`, sobre todo en las
- * búsquedas por fecha/estado, que devuelven solo información básica.
- * Las fechas llegan como texto ISO sin zona horaria (hora de Chile continental).
+ * The API publishes no formal schema: these types reflect the observed fields, whose
+ * names (in Spanish) are kept exactly as the API sends them.
+ * Any optional field (`?`) may be missing or `null`, especially in date/status
+ * searches, which return only basic information.
+ * Dates arrive as ISO text without a time zone (continental Chile time).
  */
 
-export interface RespuestaListado<T> {
+export interface ListResponse<T> {
   Cantidad: number;
   FechaCreacion: string;
   Version: string;
   Listado: T[];
 }
 
-// ─── Licitaciones ──────────────────────────────────────────────────
+// ─── Tenders ──────────────────────────────────────────────────────
 
-export interface Comprador {
+export interface Buyer {
   CodigoOrganismo?: string;
   NombreOrganismo?: string;
   RutUnidad?: string;
@@ -29,7 +30,7 @@ export interface Comprador {
   CodigoUsuario?: string;
   NombreUsuario?: string;
   CargoUsuario?: string;
-  // En órdenes de compra el comprador trae algunos campos con otro nombre
+  // In purchase orders the buyer carries some fields under other names
   Actividad?: string;
   NombreContacto?: string;
   CargoContacto?: string;
@@ -38,7 +39,7 @@ export interface Comprador {
   Pais?: string;
 }
 
-export interface FechasLicitacion {
+export interface TenderDates {
   FechaCreacion?: string | null;
   FechaCierre?: string | null;
   FechaInicio?: string | null;
@@ -57,14 +58,14 @@ export interface FechasLicitacion {
   FechaEntregaAntecedentes?: string | null;
 }
 
-export interface AdjudicacionItem {
+export interface ItemAward {
   RutProveedor?: string;
   NombreProveedor?: string;
   Cantidad?: number;
   MontoUnitario?: number;
 }
 
-export interface ItemLicitacion {
+export interface TenderItem {
   Correlativo?: number;
   CodigoProducto?: number;
   CodigoCategoria?: string;
@@ -73,10 +74,10 @@ export interface ItemLicitacion {
   Descripcion?: string;
   UnidadMedida?: string;
   Cantidad?: number;
-  Adjudicacion?: AdjudicacionItem | null;
+  Adjudicacion?: ItemAward | null;
 }
 
-export interface AdjudicacionLicitacion {
+export interface TenderAward {
   Tipo?: number;
   Fecha?: string | null;
   Numero?: string;
@@ -84,15 +85,15 @@ export interface AdjudicacionLicitacion {
   UrlActa?: string;
 }
 
-export interface Licitacion {
+export interface Tender {
   CodigoExterno: string;
   Nombre: string;
   CodigoEstado: number;
   FechaCierre?: string | null;
-  // ── Campos presentes solo en la consulta por código (detalle) ──
+  // ── Fields present only in the lookup by code (detail) ──
   Descripcion?: string;
   Estado?: string;
-  Comprador?: Comprador;
+  Comprador?: Buyer;
   DiasCierreLicitacion?: string;
   Informada?: number;
   CodigoTipo?: number;
@@ -107,7 +108,7 @@ export interface Licitacion {
   Contrato?: string;
   Obras?: string;
   CantidadReclamos?: number;
-  Fechas?: FechasLicitacion;
+  Fechas?: TenderDates;
   UnidadTiempoEvaluacion?: number;
   DireccionVisita?: string;
   DireccionEntrega?: string;
@@ -137,13 +138,13 @@ export interface Licitacion {
   ValorTiempoRenovacion?: string;
   PeriodoTiempoRenovacion?: string;
   EsRenovable?: number;
-  Adjudicacion?: AdjudicacionLicitacion | null;
-  Items?: { Cantidad: number; Listado: ItemLicitacion[] };
+  Adjudicacion?: TenderAward | null;
+  Items?: { Cantidad: number; Listado: TenderItem[] };
 }
 
-// ─── Órdenes de compra ────────────────────────────────────────────
+// ─── Purchase orders ──────────────────────────────────────────────
 
-export interface FechasOrdenCompra {
+export interface PurchaseOrderDates {
   FechaCreacion?: string | null;
   FechaEnvio?: string | null;
   FechaAceptacion?: string | null;
@@ -151,7 +152,7 @@ export interface FechasOrdenCompra {
   FechaUltimaModificacion?: string | null;
 }
 
-export interface Proveedor {
+export interface Supplier {
   Codigo?: string;
   Nombre?: string;
   Actividad?: string;
@@ -168,7 +169,7 @@ export interface Proveedor {
   MailContacto?: string;
 }
 
-export interface ItemOrdenCompra {
+export interface PurchaseOrderItem {
   Correlativo?: number;
   CodigoCategoria?: number;
   Categoria?: string;
@@ -186,11 +187,11 @@ export interface ItemOrdenCompra {
   Total?: number;
 }
 
-export interface OrdenCompra {
+export interface PurchaseOrder {
   Codigo: string;
   Nombre: string;
   CodigoEstado: number;
-  // ── Campos presentes solo en la consulta por código (detalle) ──
+  // ── Fields present only in the lookup by code (detail) ──
   Estado?: string;
   CodigoLicitacion?: string;
   Descripcion?: string;
@@ -199,7 +200,7 @@ export interface OrdenCompra {
   TipoMoneda?: string;
   CodigoEstadoProveedor?: number;
   EstadoProveedor?: string;
-  Fechas?: FechasOrdenCompra;
+  Fechas?: PurchaseOrderDates;
   TieneItems?: number;
   PromedioCalificacion?: number;
   CantidadEvaluacion?: number;
@@ -213,35 +214,35 @@ export interface OrdenCompra {
   Pais?: string;
   TipoDespacho?: string;
   FormaPago?: string;
-  Comprador?: Comprador;
-  Proveedor?: Proveedor;
-  Items?: { Cantidad: number; Listado: ItemOrdenCompra[] };
+  Comprador?: Buyer;
+  Proveedor?: Supplier;
+  Items?: { Cantidad: number; Listado: PurchaseOrderItem[] };
 }
 
-// ─── Empresas ─────────────────────────────────────────────────────
+// ─── Companies ────────────────────────────────────────────────────
 
-export interface Empresa {
+export interface Company {
   CodigoEmpresa: string;
   NombreEmpresa: string;
 }
 
-export interface RespuestaEmpresas {
+export interface CompaniesResponse {
   Cantidad: number;
   FechaCreacion: string;
-  listaEmpresas: Empresa[];
+  listaEmpresas: Company[];
 }
 
-// ─── Parámetros de consulta ───────────────────────────────────────
+// ─── Query parameters ─────────────────────────────────────────────
 
-/** Fecha aceptada por el SDK: Date, 'YYYY-MM-DD' o 'ddmmaaaa'. */
-export type FechaEntrada = Date | string;
+/** Date accepted by the SDK: Date, 'YYYY-MM-DD' or 'ddmmyyyy'. */
+export type DateInput = Date | string;
 
-export interface FiltrosListado<E extends string> {
-  /** Día a consultar. Si se omite, la API devuelve el día actual. */
-  fecha?: FechaEntrada;
-  estado?: E;
-  /** Código del organismo comprador (ver `buscarCompradores`). Se usa junto a `fecha`. */
-  codigoOrganismo?: string | number;
-  /** Código del proveedor (ver `buscarProveedor`). Se usa junto a `fecha`. */
-  codigoProveedor?: string | number;
+export interface ListFilters<S extends string> {
+  /** Day to query. If omitted, the API returns the current day. */
+  date?: DateInput;
+  status?: S;
+  /** Buying organization code (see `listBuyers`). Used together with `date`. */
+  buyerCode?: string | number;
+  /** Supplier code (see `findSupplier`). Used together with `date`. */
+  supplierCode?: string | number;
 }

@@ -1,7 +1,7 @@
 {
   "name": "@mp/api",
   "version": "1.0.0",
-  "description": "Backend que expone la API de Mercado Público de forma segura (ticket oculto, caché, cuota, CORS)",
+  "description": "Backend that exposes the Mercado Público API securely (hidden ticket, cache, quota, CORS)",
   "type": "module",
   "main": "dist/index.js",
   "scripts": {

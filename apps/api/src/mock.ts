@@ -1,32 +1,34 @@
 import {
-  hoyEnChile,
-  limpiarRut,
-  validarRut,
-  type Empresa,
-  type EstadoLicitacion,
-  type EstadoOrdenCompra,
-  type FiltrosListado,
-  type Licitacion,
-  type OrdenCompra,
-  type RespuestaListado,
+  MercadoPublicoError,
+  cleanRut,
+  isValidRut,
+  todayInChile,
+  type Company,
+  type ListFilters,
+  type ListResponse,
+  type PurchaseOrder,
+  type PurchaseOrderStatus,
+  type Tender,
+  type TenderStatus,
 } from '@mp/sdk';
-import type { FuenteDatos } from './fuente.js';
+import type { DataSource } from './source.js';
 
 /**
- * Fuente de DATOS DE EJEMPLO (ficticios) con la misma forma que la API real.
- * Sirve para desarrollar la web/app sin ticket ni conexión. Actívala con MP_MOCK=true.
+ * SAMPLE (fictitious) DATA source with the same shape as the real API.
+ * Lets you develop the web/app without a ticket or connection. Enable it with MP_MOCK=true.
+ * Organization and place names are real Chilean names; everything else is made up.
  */
 
-// Generador pseudoaleatorio determinista para que los datos no cambien entre reinicios
-function rng(semilla: number) {
-  let s = semilla >>> 0;
+// Deterministic pseudo-random generator so the data does not change between restarts
+function rng(seed: number) {
+  let s = seed >>> 0;
   return () => {
     s = (s * 1664525 + 1013904223) >>> 0;
     return s / 2 ** 32;
   };
 }
 
-const ORGANISMOS: Empresa[] = [
+const BUYERS: Company[] = [
   ['7248', 'Municipalidad de Valparaíso'],
   ['6945', 'Dirección de Compras y Contratación Pública'],
   ['7312', 'Hospital Regional de Concepción'],
@@ -41,7 +43,7 @@ const ORGANISMOS: Empresa[] = [
   ['7266', 'Servicio Nacional de Menores'],
 ].map(([CodigoEmpresa, NombreEmpresa]) => ({ CodigoEmpresa, NombreEmpresa }));
 
-const PROVEEDORES = [
+const SUPPLIERS = [
   { Codigo: '17793', Nombre: 'Comercial Andes SpA', Rut: '76.543.210-3' },
   { Codigo: '20411', Nombre: 'Servicios Integrales Pacífico Ltda.', Rut: '77.111.222-6' },
   { Codigo: '31877', Nombre: 'Tecnología Austral S.A.', Rut: '96.555.444-0' },
@@ -49,95 +51,95 @@ const PROVEEDORES = [
   { Codigo: '52230', Nombre: 'Insumos Médicos del Sur Ltda.', Rut: '76.222.333-3' },
 ];
 
-const RUBROS = [
-  ['Adquisición de insumos médicos', 'Equipamiento y suministros médicos', 'Guantes de nitrilo'],
-  ['Servicio de aseo y mantención', 'Servicios de limpieza', 'Servicio de aseo industrial'],
-  ['Compra de computadores portátiles', 'Equipos informáticos', 'Notebook 14 pulgadas'],
-  ['Reparación de veredas', 'Obras civiles', 'Hormigón premezclado'],
-  ['Alimentación para jardines infantiles', 'Alimentos', 'Raciones diarias'],
-  ['Arriendo de vehículos', 'Transporte', 'Camioneta 4x4'],
-  ['Licencias de software de gestión', 'Software', 'Licencia anual'],
-  ['Mobiliario escolar', 'Muebles', 'Silla escolar'],
-  ['Servicio de seguridad', 'Servicios de vigilancia', 'Guardia de seguridad 12 h'],
-  ['Materiales de oficina', 'Artículos de oficina', 'Resma papel carta'],
+const SECTORS = [
+  ['Purchase of medical supplies', 'Medical equipment and supplies', 'Nitrile gloves'],
+  ['Cleaning and maintenance service', 'Cleaning services', 'Industrial cleaning service'],
+  ['Purchase of laptops', 'Computer equipment', '14-inch notebook'],
+  ['Sidewalk repair', 'Civil works', 'Ready-mix concrete'],
+  ['Meals for nursery schools', 'Food', 'Daily rations'],
+  ['Vehicle rental', 'Transport', '4x4 pickup truck'],
+  ['Management software licenses', 'Software', 'Annual license'],
+  ['School furniture', 'Furniture', 'School chair'],
+  ['Security service', 'Surveillance services', '12-hour security guard'],
+  ['Office supplies', 'Office items', 'Ream of letter paper'],
 ];
 
-const ESTADOS_LIC: Array<[number, string]> = [
-  [5, 'Publicada'], [6, 'Cerrada'], [7, 'Desierta'], [8, 'Adjudicada'], [18, 'Revocada'], [19, 'Suspendida'],
+const TENDER_STATES: Array<[number, string]> = [
+  [5, 'Published'], [6, 'Closed'], [7, 'Void'], [8, 'Awarded'], [18, 'Revoked'], [19, 'Suspended'],
 ];
-const ESTADOS_OC: Array<[number, string]> = [
-  [4, 'Enviada a proveedor'], [6, 'Aceptada'], [9, 'Cancelada'], [12, 'Recepción conforme'], [13, 'Pendiente de recepcionar'],
+const ORDER_STATES: Array<[number, string]> = [
+  [4, 'Sent to supplier'], [6, 'Accepted'], [9, 'Cancelled'], [12, 'Received'], [13, 'Pending receipt'],
 ];
-const TIPOS = ['L1', 'LE', 'LP', 'LQ', 'LR'];
+const TYPES = ['L1', 'LE', 'LP', 'LQ', 'LR'];
 
 const iso = (d: Date) => d.toISOString().slice(0, 19);
-const sumarDias = (base: Date, dias: number, horas = 15) => {
+const addDays = (base: Date, days: number, hours = 15) => {
   const d = new Date(base);
-  d.setUTCDate(d.getUTCDate() + dias);
-  d.setUTCHours(horas, 0, 0, 0);
+  d.setUTCDate(d.getUTCDate() + days);
+  d.setUTCHours(hours, 0, 0, 0);
   return d;
 };
 
-function generarLicitaciones(): Licitacion[] {
+function generateTenders(): Tender[] {
   const r = rng(42);
-  const hoy = new Date(`${hoyEnChile()}T12:00:00Z`);
+  const today = new Date(`${todayInChile()}T12:00:00Z`);
   return Array.from({ length: 140 }, (_, i) => {
-    const org = ORGANISMOS[Math.floor(r() * ORGANISMOS.length)];
-    const [nombre, categoria, producto] = RUBROS[Math.floor(r() * RUBROS.length)];
-    const tipo = TIPOS[Math.floor(r() * TIPOS.length)];
-    // ~45 % publicadas (activas), el resto en otros estados
-    const [codEstado, estado] = r() < 0.45 ? ESTADOS_LIC[0] : ESTADOS_LIC[1 + Math.floor(r() * 5)];
-    const publicada = sumarDias(hoy, -Math.floor(r() * 25), 9);
-    const cierre = codEstado === 5 ? sumarDias(hoy, 1 + Math.floor(r() * 20)) : sumarDias(publicada, 10);
-    const monto = Math.round((2 + r() * 400) * 1_000_000);
-    const codigo = `${org.CodigoEmpresa.slice(0, 4)}-${100 + i}-${tipo}${String(25 + Math.floor(r() * 2))}`;
-    const cantidad = 1 + Math.floor(r() * 500);
-    const adjudicada = codEstado === 8;
-    const prov = PROVEEDORES[Math.floor(r() * PROVEEDORES.length)];
+    const buyer = BUYERS[Math.floor(r() * BUYERS.length)];
+    const [name, category, product] = SECTORS[Math.floor(r() * SECTORS.length)];
+    const type = TYPES[Math.floor(r() * TYPES.length)];
+    // ~45 % published (active), the rest in other states
+    const [statusCode, status] = r() < 0.45 ? TENDER_STATES[0] : TENDER_STATES[1 + Math.floor(r() * 5)];
+    const published = addDays(today, -Math.floor(r() * 25), 9);
+    const closing = statusCode === 5 ? addDays(today, 1 + Math.floor(r() * 20)) : addDays(published, 10);
+    const amount = Math.round((2 + r() * 400) * 1_000_000);
+    const code = `${buyer.CodigoEmpresa.slice(0, 4)}-${100 + i}-${type}${String(25 + Math.floor(r() * 2))}`;
+    const quantity = 1 + Math.floor(r() * 500);
+    const awarded = statusCode === 8;
+    const supplier = SUPPLIERS[Math.floor(r() * SUPPLIERS.length)];
     return {
-      CodigoExterno: codigo,
-      Nombre: `${nombre} – ${org.NombreEmpresa}`,
-      CodigoEstado: codEstado,
-      FechaCierre: iso(cierre),
-      Estado: estado,
-      Descripcion: `${nombre} para ${org.NombreEmpresa}. Datos de ejemplo generados localmente (no corresponden a una licitación real).`,
+      CodigoExterno: code,
+      Nombre: `${name} – ${buyer.NombreEmpresa}`,
+      CodigoEstado: statusCode,
+      FechaCierre: iso(closing),
+      Estado: status,
+      Descripcion: `${name} for ${buyer.NombreEmpresa}. Sample data generated locally (not a real tender).`,
       Comprador: {
-        CodigoOrganismo: org.CodigoEmpresa,
-        NombreOrganismo: org.NombreEmpresa,
+        CodigoOrganismo: buyer.CodigoEmpresa,
+        NombreOrganismo: buyer.NombreEmpresa,
         RutUnidad: '61.000.000-0',
-        CodigoUnidad: `${org.CodigoEmpresa}1`,
-        NombreUnidad: 'Unidad de Abastecimiento',
+        CodigoUnidad: `${buyer.CodigoEmpresa}1`,
+        NombreUnidad: 'Procurement Unit',
         ComunaUnidad: ['Valparaíso', 'Santiago', 'Concepción', 'Temuco', 'Antofagasta', 'Puerto Montt'][Math.floor(r() * 6)],
         RegionUnidad: ['Región de Valparaíso', 'Región Metropolitana de Santiago', 'Región del Biobío', 'Región de La Araucanía', 'Región de Antofagasta', 'Región de Los Lagos'][Math.floor(r() * 6)],
-        NombreUsuario: 'Encargado/a de compras',
+        NombreUsuario: 'Procurement officer',
       },
-      DiasCierreLicitacion: String(Math.max(0, Math.round((cierre.getTime() - hoy.getTime()) / 86_400_000))),
+      DiasCierreLicitacion: String(Math.max(0, Math.round((closing.getTime() - today.getTime()) / 86_400_000))),
       CodigoTipo: 1,
-      Tipo: tipo,
+      Tipo: type,
       TipoConvocatoria: '1',
       Moneda: 'CLP',
       Etapas: 1 + Math.floor(r() * 2),
       CantidadReclamos: Math.floor(r() * 3),
       Fechas: {
-        FechaCreacion: iso(sumarDias(publicada, -2, 10)),
-        FechaPublicacion: iso(publicada),
-        FechaCierre: iso(cierre),
-        FechaInicio: iso(publicada),
-        FechaFinal: iso(sumarDias(cierre, -3)),
-        FechaPubRespuestas: iso(sumarDias(cierre, -2)),
-        FechaActoAperturaTecnica: iso(sumarDias(cierre, 0, 16)),
-        FechaActoAperturaEconomica: iso(sumarDias(cierre, 0, 16)),
-        FechaEstimadaAdjudicacion: iso(sumarDias(cierre, 15)),
-        FechaAdjudicacion: adjudicada ? iso(sumarDias(cierre, 12)) : null,
+        FechaCreacion: iso(addDays(published, -2, 10)),
+        FechaPublicacion: iso(published),
+        FechaCierre: iso(closing),
+        FechaInicio: iso(published),
+        FechaFinal: iso(addDays(closing, -3)),
+        FechaPubRespuestas: iso(addDays(closing, -2)),
+        FechaActoAperturaTecnica: iso(addDays(closing, 0, 16)),
+        FechaActoAperturaEconomica: iso(addDays(closing, 0, 16)),
+        FechaEstimadaAdjudicacion: iso(addDays(closing, 15)),
+        FechaAdjudicacion: awarded ? iso(addDays(closing, 12)) : null,
       },
-      MontoEstimado: r() < 0.7 ? monto : null,
+      MontoEstimado: r() < 0.7 ? amount : null,
       VisibilidadMonto: 1,
       Modalidad: 1,
       TipoPago: '2',
-      NombreResponsableContrato: 'Responsable de contrato',
+      NombreResponsableContrato: 'Contract manager',
       TiempoDuracionContrato: String(1 + Math.floor(r() * 24)),
-      Adjudicacion: adjudicada
-        ? { Tipo: 1, Fecha: iso(sumarDias(cierre, 12)), Numero: `RES-${1000 + i}`, NumeroOferentes: 1 + Math.floor(r() * 8), UrlActa: '' }
+      Adjudicacion: awarded
+        ? { Tipo: 1, Fecha: iso(addDays(closing, 12)), Numero: `RES-${1000 + i}`, NumeroOferentes: 1 + Math.floor(r() * 8), UrlActa: '' }
         : null,
       Items: {
         Cantidad: 1,
@@ -146,150 +148,147 @@ function generarLicitaciones(): Licitacion[] {
             Correlativo: 1,
             CodigoProducto: 42000000 + i,
             CodigoCategoria: String(42000000 + Math.floor(r() * 99999)),
-            Categoria: categoria,
-            NombreProducto: producto,
-            Descripcion: `${producto} según bases técnicas`,
-            UnidadMedida: 'Unidad',
-            Cantidad: cantidad,
-            Adjudicacion: adjudicada
-              ? { RutProveedor: prov.Rut, NombreProveedor: prov.Nombre, Cantidad: cantidad, MontoUnitario: Math.round(monto / cantidad) }
+            Categoria: category,
+            NombreProducto: product,
+            Descripcion: `${product} per technical specifications`,
+            UnidadMedida: 'Unit',
+            Cantidad: quantity,
+            Adjudicacion: awarded
+              ? { RutProveedor: supplier.Rut, NombreProveedor: supplier.Nombre, Cantidad: quantity, MontoUnitario: Math.round(amount / quantity) }
               : null,
           },
         ],
       },
-    } satisfies Licitacion;
+    } satisfies Tender;
   });
 }
 
-function generarOrdenes(lics: Licitacion[]): OrdenCompra[] {
+function generatePurchaseOrders(tenders: Tender[]): PurchaseOrder[] {
   const r = rng(7);
-  const hoy = new Date(`${hoyEnChile()}T12:00:00Z`);
+  const today = new Date(`${todayInChile()}T12:00:00Z`);
   return Array.from({ length: 160 }, (_, i) => {
-    const org = ORGANISMOS[Math.floor(r() * ORGANISMOS.length)];
-    const prov = PROVEEDORES[Math.floor(r() * PROVEEDORES.length)];
-    const [nombre, categoria, producto] = RUBROS[Math.floor(r() * RUBROS.length)];
-    const [codEstado, estado] = ESTADOS_OC[Math.floor(r() * ESTADOS_OC.length)];
-    const creada = sumarDias(hoy, -Math.floor(r() * 10), 8 + Math.floor(r() * 9));
-    const cantidad = 1 + Math.floor(r() * 200);
-    const precio = Math.round(5_000 + r() * 400_000);
-    const neto = cantidad * precio;
-    const iva = Math.round(neto * 0.19);
-    const lic = r() < 0.5 ? lics[Math.floor(r() * lics.length)].CodigoExterno : undefined;
+    const buyer = BUYERS[Math.floor(r() * BUYERS.length)];
+    const supplier = SUPPLIERS[Math.floor(r() * SUPPLIERS.length)];
+    const [name, category, product] = SECTORS[Math.floor(r() * SECTORS.length)];
+    const [statusCode, status] = ORDER_STATES[Math.floor(r() * ORDER_STATES.length)];
+    const created = addDays(today, -Math.floor(r() * 10), 8 + Math.floor(r() * 9));
+    const quantity = 1 + Math.floor(r() * 200);
+    const price = Math.round(5_000 + r() * 400_000);
+    const net = quantity * price;
+    const vat = Math.round(net * 0.19);
+    const tender = r() < 0.5 ? tenders[Math.floor(r() * tenders.length)].CodigoExterno : undefined;
     return {
-      Codigo: `${org.CodigoEmpresa}-${300 + i}-${['SE', 'CM', 'AG'][Math.floor(r() * 3)]}25`,
-      Nombre: nombre,
-      CodigoEstado: codEstado,
-      Estado: estado,
-      CodigoLicitacion: lic,
-      Descripcion: `${nombre}. Datos de ejemplo (ficticios).`,
-      Tipo: lic ? 'SE' : 'CM',
+      Codigo: `${buyer.CodigoEmpresa}-${300 + i}-${['SE', 'CM', 'AG'][Math.floor(r() * 3)]}25`,
+      Nombre: name,
+      CodigoEstado: statusCode,
+      Estado: status,
+      CodigoLicitacion: tender,
+      Descripcion: `${name}. Sample data (fictitious).`,
+      Tipo: tender ? 'SE' : 'CM',
       TipoMoneda: 'CLP',
-      EstadoProveedor: codEstado === 4 ? 'Pendiente' : 'Aceptada',
+      EstadoProveedor: statusCode === 4 ? 'Pending' : 'Accepted',
       Fechas: {
-        FechaCreacion: iso(creada),
-        FechaEnvio: iso(creada),
-        FechaAceptacion: codEstado !== 4 ? iso(sumarDias(creada, 1, 11)) : null,
-        FechaCancelacion: codEstado === 9 ? iso(sumarDias(creada, 2, 11)) : null,
-        FechaUltimaModificacion: iso(sumarDias(creada, 2, 11)),
+        FechaCreacion: iso(created),
+        FechaEnvio: iso(created),
+        FechaAceptacion: statusCode !== 4 ? iso(addDays(created, 1, 11)) : null,
+        FechaCancelacion: statusCode === 9 ? iso(addDays(created, 2, 11)) : null,
+        FechaUltimaModificacion: iso(addDays(created, 2, 11)),
       },
       TieneItems: 1,
-      TotalNetoOC: neto,
+      TotalNetoOC: net,
       PorcentajeIva: 19,
-      Impuestos: iva,
-      Total: neto + iva,
-      Financiamiento: 'Presupuesto institucional',
+      Impuestos: vat,
+      Total: net + vat,
+      Financiamiento: 'Institutional budget',
       Pais: 'CL',
-      TipoDespacho: 'Despacho a dirección de envío',
-      FormaPago: '30 días contra recepción conforme',
-      Comprador: { CodigoOrganismo: org.CodigoEmpresa, NombreOrganismo: org.NombreEmpresa, NombreUnidad: 'Unidad de Abastecimiento', RutUnidad: '61.000.000-0' },
+      TipoDespacho: 'Delivery to shipping address',
+      FormaPago: '30 days after confirmed receipt',
+      Comprador: { CodigoOrganismo: buyer.CodigoEmpresa, NombreOrganismo: buyer.NombreEmpresa, NombreUnidad: 'Procurement Unit', RutUnidad: '61.000.000-0' },
       Proveedor: {
-        Codigo: prov.Codigo,
-        Nombre: prov.Nombre,
-        RutSucursal: prov.Rut,
-        NombreSucursal: 'Casa matriz',
+        Codigo: supplier.Codigo,
+        Nombre: supplier.Nombre,
+        RutSucursal: supplier.Rut,
+        NombreSucursal: 'Head office',
         Comuna: 'Santiago',
         Region: 'Región Metropolitana de Santiago',
-        NombreContacto: 'Contacto comercial',
+        NombreContacto: 'Sales contact',
       },
       Items: {
         Cantidad: 1,
         Listado: [
           {
             Correlativo: 1,
-            Categoria: categoria,
-            Producto: producto,
-            EspecificacionComprador: `${producto} según requerimiento`,
-            EspecificacionProveedor: `${producto} marca genérica`,
-            Cantidad: cantidad,
-            Unidad: 'Unidad',
+            Categoria: category,
+            Producto: product,
+            EspecificacionComprador: `${product} as required`,
+            EspecificacionProveedor: `${product}, generic brand`,
+            Cantidad: quantity,
+            Unidad: 'Unit',
             Moneda: 'CLP',
-            PrecioNeto: precio,
-            Total: neto,
+            PrecioNeto: price,
+            Total: net,
           },
         ],
       },
-    } satisfies OrdenCompra;
+    } satisfies PurchaseOrder;
   });
 }
 
-const resumenLic = ({ CodigoExterno, Nombre, CodigoEstado, FechaCierre }: Licitacion): Licitacion => ({
+const tenderSummary = ({ CodigoExterno, Nombre, CodigoEstado, FechaCierre }: Tender): Tender => ({
   CodigoExterno, Nombre, CodigoEstado, FechaCierre,
 });
-const resumenOC = ({ Codigo, Nombre, CodigoEstado }: OrdenCompra): OrdenCompra => ({ Codigo, Nombre, CodigoEstado });
+const orderSummary = ({ Codigo, Nombre, CodigoEstado }: PurchaseOrder): PurchaseOrder => ({ Codigo, Nombre, CodigoEstado });
 
-const envolver = <T>(Listado: T[]): RespuestaListado<T> => ({
+const wrap = <T>(Listado: T[]): ListResponse<T> => ({
   Cantidad: Listado.length,
   FechaCreacion: new Date().toISOString(),
   Version: 'v1-mock',
   Listado,
 });
 
-const ESTADO_A_COD_LIC: Record<string, number> = { publicada: 5, cerrada: 6, desierta: 7, adjudicada: 8, revocada: 18, suspendida: 19 };
-const ESTADO_A_COD_OC: Record<string, number> = {
+const TENDER_STATUS_TO_CODE: Record<string, number> = { publicada: 5, cerrada: 6, desierta: 7, adjudicada: 8, revocada: 18, suspendida: 19 };
+const ORDER_STATUS_TO_CODE: Record<string, number> = {
   enviadaproveedor: 4, aceptada: 6, cancelada: 9, recepcionconforme: 12, pendienterecepcion: 13,
 };
 
-export function crearFuenteMock(): FuenteDatos {
-  const lics = generarLicitaciones();
-  const ocs = generarOrdenes(lics);
-  let usadas = 0;
-  const contar = async <T>(v: T) => {
-    usadas++;
-    await new Promise((r) => setTimeout(r, 120)); // simula latencia
+export function createMockSource(): DataSource {
+  const tenders = generateTenders();
+  const orders = generatePurchaseOrders(tenders);
+  let used = 0;
+  const count = async <T>(v: T) => {
+    used++;
+    await new Promise((r) => setTimeout(r, 120)); // simulates latency
     return v;
   };
 
   return {
-    obtenerLicitacion: (codigo) => contar(lics.find((l) => l.CodigoExterno === codigo) ?? null),
-    licitacionesActivas: () => contar(envolver(lics.filter((l) => l.CodigoEstado === 5).map(resumenLic))),
-    listarLicitaciones: (f: FiltrosListado<EstadoLicitacion> = {}) => {
-      let res = lics;
-      if (f.estado === 'activas') res = res.filter((l) => l.CodigoEstado === 5);
-      else if (f.estado && f.estado !== 'todos') res = res.filter((l) => l.CodigoEstado === ESTADO_A_COD_LIC[f.estado!]);
-      if (f.codigoOrganismo) res = res.filter((l) => l.Comprador?.CodigoOrganismo === String(f.codigoOrganismo));
-      if (f.codigoProveedor) {
-        const prov = PROVEEDORES.find((p) => p.Codigo === String(f.codigoProveedor));
-        res = res.filter((l) => l.Items?.Listado.some((it) => it.Adjudicacion?.RutProveedor === prov?.Rut));
+    getTender: (code) => count(tenders.find((t) => t.CodigoExterno === code) ?? null),
+    activeTenders: () => count(wrap(tenders.filter((t) => t.CodigoEstado === 5).map(tenderSummary))),
+    listTenders: (f: ListFilters<TenderStatus> = {}) => {
+      let res = tenders;
+      if (f.status === 'activas') res = res.filter((t) => t.CodigoEstado === 5);
+      else if (f.status && f.status !== 'todos') res = res.filter((t) => t.CodigoEstado === TENDER_STATUS_TO_CODE[f.status!]);
+      if (f.buyerCode) res = res.filter((t) => t.Comprador?.CodigoOrganismo === String(f.buyerCode));
+      if (f.supplierCode) {
+        const supplier = SUPPLIERS.find((p) => p.Codigo === String(f.supplierCode));
+        res = res.filter((t) => t.Items?.Listado.some((it) => it.Adjudicacion?.RutProveedor === supplier?.Rut));
       }
-      return contar(envolver(res.map(resumenLic)));
+      return count(wrap(res.map(tenderSummary)));
     },
-    obtenerOrdenCompra: (codigo) => contar(ocs.find((o) => o.Codigo === codigo) ?? null),
-    listarOrdenesCompra: (f: FiltrosListado<EstadoOrdenCompra> = {}) => {
-      let res = ocs;
-      if (f.estado && f.estado !== 'todos') res = res.filter((o) => o.CodigoEstado === ESTADO_A_COD_OC[f.estado!]);
-      if (f.codigoOrganismo) res = res.filter((o) => o.Comprador?.CodigoOrganismo === String(f.codigoOrganismo));
-      if (f.codigoProveedor) res = res.filter((o) => o.Proveedor?.Codigo === String(f.codigoProveedor));
-      return contar(envolver(res.map(resumenOC)));
+    getPurchaseOrder: (code) => count(orders.find((o) => o.Codigo === code) ?? null),
+    listPurchaseOrders: (f: ListFilters<PurchaseOrderStatus> = {}) => {
+      let res = orders;
+      if (f.status && f.status !== 'todos') res = res.filter((o) => o.CodigoEstado === ORDER_STATUS_TO_CODE[f.status!]);
+      if (f.buyerCode) res = res.filter((o) => o.Comprador?.CodigoOrganismo === String(f.buyerCode));
+      if (f.supplierCode) res = res.filter((o) => o.Proveedor?.Codigo === String(f.supplierCode));
+      return count(wrap(res.map(orderSummary)));
     },
-    buscarProveedor: async (rut) => {
-      if (!validarRut(rut)) {
-        const { MercadoPublicoError } = await import('@mp/sdk');
-        throw new MercadoPublicoError('RUT inválido', { status: 400 });
-      }
-      const p = PROVEEDORES.find((x) => limpiarRut(x.Rut) === limpiarRut(rut));
-      return contar(p ? { CodigoEmpresa: p.Codigo, NombreEmpresa: p.Nombre } : null);
+    findSupplier: async (rut) => {
+      if (!isValidRut(rut)) throw new MercadoPublicoError('Invalid RUT', { status: 400 });
+      const p = SUPPLIERS.find((x) => cleanRut(x.Rut) === cleanRut(rut));
+      return count(p ? { CodigoEmpresa: p.Codigo, NombreEmpresa: p.Nombre } : null);
     },
-    buscarCompradores: () => contar(ORGANISMOS),
-    estadoCuota: () => ({ dia: hoyEnChile(), usadas, limite: 10_000, restantes: 10_000 - usadas }),
+    listBuyers: () => count(BUYERS),
+    quotaStatus: () => ({ day: todayInChile(), used, limit: 10_000, remaining: 10_000 - used }),
   };
 }

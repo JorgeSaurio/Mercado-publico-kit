@@ -1,11 +1,12 @@
 [project]
-name = "mp-agentes"
+name = "mp-agents"
 version = "0.1.0"
-description = "Servicio de agentes (análisis con Claude) para Mercado Público Kit. Solo se expone a la API Node por la red interna."
+description = "Agents service (LLM tender analysis with Claude, OpenAI, DeepSeek, Kimi, Gemini or any OpenAI-compatible API) for Mercado Público Kit. Only exposed to the Node API over the internal network."
 requires-python = ">=3.13"
 dependencies = [
     "anthropic>=2.15.0",
     "fastapi>=0.165.0",
+    "openai>=3.61.0",
     "pydantic-settings>=2.16.3",
     "tzdata>=2026.6",
     "uvicorn>=0.55.0",
@@ -21,8 +22,8 @@ dev = [
 
 [tool.uv]
 package = false
-# Igual que min-release-age en .npmrc: no instala versiones publicadas hace menos de 7 días
-# (ventana para que se detecte y retire un paquete comprometido)
+# Same as min-release-age in .npmrc: does not install versions published less than 7 days ago
+# (a window for a compromised package to be detected and pulled)
 exclude-newer = "7 days"
 
 [tool.pytest.ini_options]

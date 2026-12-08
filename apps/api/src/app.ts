@@ -1,159 +1,159 @@
 import compression from 'compression';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { rateLimit, type Options as OpcionesRateLimit, type Store } from 'express-rate-limit';
+import { rateLimit, type Options as RateLimitOptions, type Store } from 'express-rate-limit';
 import helmet from 'helmet';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import {
-  CuotaAgotadaError,
-  ESTADOS_LICITACION,
-  ESTADOS_OC,
   MercadoPublicoError,
-  ServicioNoDisponibleError,
-  hoyEnChile,
-  validarRut,
+  PURCHASE_ORDER_STATUSES,
+  QuotaExceededError,
+  ServiceUnavailableError,
+  TENDER_STATUSES,
+  isValidRut,
+  todayInChile,
 } from '@mp/sdk';
-import { AgentesError, type AnalizadorLicitaciones } from './agentes.js';
+import { AgentsError, type TenderAnalyzer } from './agents.js';
 import { openapi } from './openapi.js';
-import { ServicioMercadoPublico, fechaValida } from './servicio.js';
+import { MercadoPublicoService, isValidDate } from './service.js';
 
-export interface OpcionesApp {
-  servicio: ServicioMercadoPublico;
+export interface AppOptions {
+  service: MercadoPublicoService;
   corsOrigins?: string[];
-  rateLimitPorMinuto?: number;
-  /** Consultas que NO salen de caché permitidas por IP y hora (protege la cuota diaria del ticket). */
-  limiteConsultasNuevasPorHora?: number;
-  /** Consultas que NO salen de caché permitidas por hora sumando a TODOS los clientes. */
-  limiteConsultasNuevasGlobalPorHora?: number;
+  rateLimitPerMinute?: number;
+  /** Queries NOT served from cache allowed per IP and hour (protects the ticket's daily quota). */
+  newQueriesPerHour?: number;
+  /** Queries NOT served from cache allowed per hour across ALL clients. */
+  newQueriesGlobalPerHour?: number;
   webDist?: string;
   trustProxy?: string;
-  modoMock?: boolean;
-  /** Token para ver el detalle de /estado (cuota exacta y caché). Sin token solo se publica el porcentaje. */
-  tokenAdmin?: string;
+  mockMode?: boolean;
+  /** Token to see the /status detail (exact quota and cache). Without it only the percentage is published. */
+  adminToken?: string;
   /**
-   * Crea el almacén de cada rate limit (p. ej. Redis) para que los límites se compartan entre
-   * instancias. Sin él, cada proceso cuenta en memoria. `prefijo` distingue cada limitador.
+   * Creates the store for each rate limit (e.g. Redis) so the limits are shared across
+   * instances. Without it, each process counts in memory. `prefix` tells the limiters apart.
    */
-  crearStoreRateLimit?: (prefijo: string) => Store;
-  /** Análisis con IA (servicio de agentes). Sin él, la ruta /licitaciones/:codigo/analisis responde 404. */
-  analizador?: AnalizadorLicitaciones;
-  /** Análisis nuevos (que llaman al modelo) por IP y hora. */
-  limiteAnalisisPorHora?: number;
-  /** Análisis nuevos por hora sumando a todos los clientes: acota el gasto en la API del modelo. */
-  limiteAnalisisGlobalPorHora?: number;
-  /** Análisis nuevos por día sumando a todos los clientes: tope de gasto diario. */
-  limiteAnalisisGlobalPorDia?: number;
+  createRateLimitStore?: (prefix: string) => Store;
+  /** AI analysis (agents service). Without it, the /tenders/:code/analysis route answers 404. */
+  analyzer?: TenderAnalyzer;
+  /** New analyses (that call the model) per IP and hour. */
+  analysisPerHour?: number;
+  /** New analyses per hour across all clients: bounds spending on the model API. */
+  analysisGlobalPerHour?: number;
+  /** New analyses per day across all clients: daily spending cap. */
+  analysisGlobalPerDay?: number;
 }
 
-/** Inicio de los datos disponibles en la API de Mercado Público. */
-const FECHA_MINIMA = '2007-01-01';
+/** Start of the data available in the Mercado Público API. */
+const MIN_DATE = '2007-01-01';
 
-// ─── Esquemas de validación ───────────────────────────────────────
+// ─── Validation schemas ───────────────────────────────────────────
 
-const fecha = z
+const date = z
   .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Usa el formato YYYY-MM-DD')
-  .refine(fechaValida, 'Fecha inexistente')
-  // Antes no hay datos en la API: consultar gastaría cuota en una lista vacía garantizada
-  .refine((f) => f >= FECHA_MINIMA, `La fecha no puede ser anterior a ${FECHA_MINIMA}`)
-  .refine((f) => f <= hoyEnChile(), 'La fecha no puede ser futura')
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use the YYYY-MM-DD format')
+  .refine(isValidDate, 'Nonexistent date')
+  // There is no data before that in the API: querying would spend quota on a guaranteed empty list
+  .refine((f) => f >= MIN_DATE, `The date cannot be earlier than ${MIN_DATE}`)
+  .refine((f) => f <= todayInChile(), 'The date cannot be in the future')
   .optional();
-const codigoNum = z.string().regex(/^\d{1,10}$/, 'Debe ser un código numérico').optional();
-const paginacion = {
-  pagina: z.coerce.number().int().min(1).default(1),
-  porPagina: z.coerce.number().int().min(1).max(200).default(25),
+const numericCode = z.string().regex(/^\d{1,10}$/, 'Must be a numeric code').optional();
+const pagination = {
+  page: z.coerce.number().int().min(1).default(1),
+  perPage: z.coerce.number().int().min(1).max(200).default(25),
   q: z.string().trim().max(120).optional(),
 };
 
-const QueryLicitaciones = z.object({
-  fecha,
-  estado: z.enum(ESTADOS_LICITACION).optional(),
-  organismo: codigoNum,
-  proveedor: codigoNum,
-  orden: z.enum(['cierre_asc', 'cierre_desc', 'nombre']).optional(),
-  ...paginacion,
+const TendersQuery = z.object({
+  date,
+  status: z.enum(TENDER_STATUSES).optional(),
+  buyer: numericCode,
+  supplier: numericCode,
+  sort: z.enum(['closing_asc', 'closing_desc', 'name']).optional(),
+  ...pagination,
 });
 
-const QueryOrdenes = z.object({
-  fecha,
-  estado: z.enum(ESTADOS_OC).optional(),
-  organismo: codigoNum,
-  proveedor: codigoNum,
-  orden: z.enum(['nombre']).optional(),
-  ...paginacion,
+const PurchaseOrdersQuery = z.object({
+  date,
+  status: z.enum(PURCHASE_ORDER_STATUSES).optional(),
+  buyer: numericCode,
+  supplier: numericCode,
+  sort: z.enum(['name']).optional(),
+  ...pagination,
 });
 
-const QueryCompradores = z.object(paginacion);
+const BuyersQuery = z.object(pagination);
 
-// Códigos tipo '1509-5-L114', '2097-241-SE14', '1057480-12-LE25'
-const CodigoParam = z.string().regex(/^[A-Za-z0-9-]{3,40}$/, 'Código con formato inválido');
-// RUT con o sin puntos y guion ('76.123.456-7', '761234567'). Se valida el formato ANTES del dígito
-// verificador: limpiarRut descarta cualquier carácter extraño y dejaría pasar '<script>76123456-7'.
+// Codes like '1509-5-L114', '2097-241-SE14', '1057480-12-LE25'
+const CodeParam = z.string().regex(/^[A-Za-z0-9-]{3,40}$/, 'Invalid code format');
+// RUT with or without dots and dash ('76.123.456-7', '761234567'). The format is checked BEFORE the check
+// digit: cleanRut discards any odd character and would let '<script>76123456-7' through.
 const RutParam = /^\d{1,2}\.?\d{3}\.?\d{3}-?[\dkK]$/;
 
-class ErrorHttp extends Error {
-  constructor(readonly status: number, mensaje: string, readonly detalles?: unknown) {
-    super(mensaje);
+class HttpError extends Error {
+  constructor(readonly status: number, message: string, readonly details?: unknown) {
+    super(message);
   }
 }
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest();
 
 /**
- * Compara el Bearer recibido con el token sin filtrar información por tiempo de respuesta.
- * Se comparan los hashes (siempre 32 bytes) para no revelar tampoco el largo del token.
+ * Compares the received Bearer with the token without leaking information through response time.
+ * The hashes (always 32 bytes) are compared so the token length is not revealed either.
  */
-function esAdmin(req: Request, token?: string): boolean {
+function isAdmin(req: Request, token?: string): boolean {
   if (!token) return false;
   const m = /^Bearer ([!-~]{1,512})$/i.exec(req.get('authorization') ?? '');
   if (!m) return false;
   return timingSafeEqual(sha256(m[1]!), sha256(token));
 }
 
-function parsear<S extends z.ZodTypeAny>(esquema: S, datos: unknown): z.output<S> {
-  const r = esquema.safeParse(datos);
+function parse<S extends z.ZodTypeAny>(schema: S, data: unknown): z.output<S> {
+  const r = schema.safeParse(data);
   if (!r.success) {
-    throw new ErrorHttp(400, 'Parámetros inválidos', r.error.issues.map((i) => ({ campo: i.path.join('.'), mensaje: i.message })));
+    throw new HttpError(400, 'Invalid parameters', r.error.issues.map((i) => ({ field: i.path.join('.'), message: i.message })));
   }
   return r.data;
 }
 
-/** Cabeceras de caché HTTP para que el navegador/CDN también ayuden a ahorrar cuota. */
-function cacheHttp(res: Response, segundos: number, desdeCache: boolean, actualizado: Date | string) {
-  res.set('Cache-Control', `public, max-age=${segundos}, stale-while-revalidate=${segundos * 2}`);
-  res.set('X-Cache', desdeCache ? 'HIT' : 'MISS');
-  res.set('X-Datos-Actualizados', new Date(actualizado).toISOString());
+/** HTTP cache headers so the browser/CDN also help save quota. */
+function httpCache(res: Response, seconds: number, fromCache: boolean, updatedAt: Date | string) {
+  res.set('Cache-Control', `public, max-age=${seconds}, stale-while-revalidate=${seconds * 2}`);
+  res.set('X-Cache', fromCache ? 'HIT' : 'MISS');
+  res.set('X-Data-Updated', new Date(updatedAt).toISOString());
 }
 
-export function crearApp(o: OpcionesApp) {
-  const { servicio } = o;
+export function createApp(o: AppOptions) {
+  const { service } = o;
   const app = express();
 
-  /** Rate limit con almacén compartido si existe (el store se encarga de no quedar abierto si Redis cae). */
-  const limitador = (prefijo: string, opciones: Partial<OpcionesRateLimit>) =>
+  /** Rate limit with a shared store if there is one (the store makes sure it never stays open if Redis fails). */
+  const limiter = (prefix: string, options: Partial<RateLimitOptions>) =>
     rateLimit({
       standardHeaders: 'draft-7',
       legacyHeaders: false,
-      // IPv6: un cliente controla al menos un /64 (normalmente un /56); se limita la subred entera
-      // (express-rate-limit lo rechaza junto a un keyGenerator propio)
-      ...(opciones.keyGenerator ? {} : { ipv6Subnet: 56 }),
-      ...(o.crearStoreRateLimit ? { store: o.crearStoreRateLimit(prefijo) } : {}),
-      ...opciones,
+      // IPv6: a client controls at least a /64 (usually a /56); the whole subnet is limited
+      // (express-rate-limit rejects it together with a custom keyGenerator)
+      ...(options.keyGenerator ? {} : { ipv6Subnet: 56 }),
+      ...(o.createRateLimitStore ? { store: o.createRateLimitStore(prefix) } : {}),
+      ...options,
     });
 
   if (o.trustProxy) app.set('trust proxy', /^\d+$/.test(o.trustProxy) ? Number(o.trustProxy) : o.trustProxy);
   app.disable('x-powered-by');
   app.use(
     helmet({
-      // CSP estricta para el frontend servido desde este mismo backend (mitiga XSS e inyección de scripts)
+      // Strict CSP for the frontend served from this same backend (mitigates XSS and script injection)
       contentSecurityPolicy: {
         directives: {
           defaultSrc: ["'self'"],
           scriptSrc: ["'self'"],
-          // Sin 'unsafe-inline': React aplica style={...} vía CSSOM, que la CSP no bloquea
+          // No 'unsafe-inline': React applies style={...} through the CSSOM, which CSP does not block
           styleSrc: ["'self'"],
           imgSrc: ["'self'", 'data:'],
           fontSrc: ["'self'", 'data:'],
@@ -167,7 +167,7 @@ export function crearApp(o: OpcionesApp) {
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     }),
   );
-  // La app no usa cámara, micrófono, geolocalización ni pagos: se bloquean por si se inyectara código
+  // The app uses no camera, microphone, geolocation or payments: blocked in case code is injected
   app.use((_req, res, next) => {
     res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()');
     next();
@@ -175,191 +175,191 @@ export function crearApp(o: OpcionesApp) {
   app.use(compression());
 
   const api = express.Router();
-  // API de solo lectura: cualquier otro método se rechaza antes de llegar a las rutas
+  // Read-only API: any other method is rejected before reaching the routes
   api.use((req, res, next) => {
     if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
     res.set('Allow', 'GET, HEAD, OPTIONS');
-    next(new ErrorHttp(405, 'Método no permitido'));
+    next(new HttpError(405, 'Method not allowed'));
   });
   api.use(
     cors({
-      // Lista blanca estricta: sin orígenes configurados no se habilita CORS para nadie.
-      // Las peticiones sin Origin (mismo origen, curl) no necesitan cabeceras CORS.
+      // Strict allowlist: without configured origins, CORS is enabled for nobody.
+      // Requests without Origin (same origin, curl) need no CORS headers.
       origin: (origin, cb) => cb(null, !!origin && (o.corsOrigins ?? []).some((p) => p === origin || p === '*')),
       methods: ['GET'],
-      exposedHeaders: ['X-Cache', 'X-Datos-Actualizados'],
+      exposedHeaders: ['X-Cache', 'X-Data-Updated'],
     }),
   );
   api.use(
-    limitador('general', {
+    limiter('general', {
       windowMs: 60_000,
-      limit: o.rateLimitPorMinuto ?? 120,
-      message: { error: 'Demasiadas peticiones. Espera un momento e intenta de nuevo.' },
+      limit: o.rateLimitPerMinute ?? 120,
+      message: { error: 'Too many requests. Wait a moment and try again.' },
     }),
   );
 
   /**
-   * Límite por COSTO: solo cuentan las respuestas que no salieron de caché (las que gastan cuota
-   * del ticket). Evita que un cliente agote las 10.000 peticiones diarias variando fecha/organismo/código.
+   * COST limit: only responses not served from cache count (those that spend ticket quota).
+   * Keeps a client from exhausting the 10,000 daily requests by varying date/buyer/code.
    */
-  // "exitosa" = no costó cuota: hit de caché, rechazada por validación, o rechazada por el cliente
-  // sin llamar a la API (circuito abierto, cola llena, cuota agotada → res.locals.sinCosto)
-  const noCostoCuota = (_req: Request, res: Response) =>
-    res.getHeader('X-Cache') === 'HIT' || res.statusCode === 400 || res.locals.sinCosto === true;
-  const limiteCosto = limitador('costo', {
+  // "successful" = cost no quota: cache hit, rejected by validation, or rejected by the client
+  // without calling the API (open circuit, full queue, quota exhausted → res.locals.noCost)
+  const costNoQuota = (_req: Request, res: Response) =>
+    res.getHeader('X-Cache') === 'HIT' || res.statusCode === 400 || res.locals.noCost === true;
+  const costLimit = limiter('cost', {
     windowMs: 60 * 60_000,
-    limit: o.limiteConsultasNuevasPorHora ?? 150,
+    limit: o.newQueriesPerHour ?? 150,
     skipSuccessfulRequests: true,
-    requestWasSuccessful: noCostoCuota,
-    message: { error: 'Has hecho demasiadas consultas nuevas en la última hora. Intenta más tarde.' },
+    requestWasSuccessful: costNoQuota,
+    message: { error: 'You have made too many new queries in the last hour. Try again later.' },
   });
 
   /**
-   * Presupuesto GLOBAL de consultas nuevas por hora, sumando a todos los clientes: aunque alguien
-   * reparta la carga entre muchas IP (botnet, varios /56 IPv6), no puede agotar la cuota del día
-   * en una hora. Sin cabeceras RateLimit: no se publica cuánto le queda al servicio.
+   * GLOBAL budget of new queries per hour across all clients: even if someone spreads the load
+   * over many IPs (botnet, several IPv6 /56), they cannot exhaust the day's quota in one hour.
+   * No RateLimit headers: how much the service has left is not published.
    */
-  const limiteCostoGlobal = limitador('costo-global', {
+  const globalCostLimit = limiter('cost-global', {
     windowMs: 60 * 60_000,
-    limit: o.limiteConsultasNuevasGlobalPorHora ?? 1_425,
+    limit: o.newQueriesGlobalPerHour ?? 1_425,
     keyGenerator: () => 'global',
     standardHeaders: false,
     skipSuccessfulRequests: true,
-    requestWasSuccessful: noCostoCuota,
-    message: { error: 'El servicio alcanzó su límite de consultas nuevas de esta hora. Intenta más tarde.' },
+    requestWasSuccessful: costNoQuota,
+    message: { error: "The service reached this hour's limit of new queries. Try again later." },
   });
 
   /**
-   * Límites del análisis con IA: cada análisis nuevo cuesta dinero en la API del modelo. Solo cuentan
-   * las peticiones que llegaron a llamarlo (res.locals.llamoModelo); un análisis en caché es gratis.
+   * AI analysis limits: each new analysis costs money on the model API. Only requests that actually
+   * called it count (res.locals.calledModel); a cached analysis is free.
    */
-  const noLlamoModelo = (_req: Request, res: Response) => res.locals.llamoModelo !== true;
-  const opcionesAnalisis: Partial<OpcionesRateLimit> = {
+  const didNotCallModel = (_req: Request, res: Response) => res.locals.calledModel !== true;
+  const analysisOptions: Partial<RateLimitOptions> = {
     skipSuccessfulRequests: true,
-    requestWasSuccessful: noLlamoModelo,
-    // Rechazada antes de consultar Mercado Público: no descuenta los límites de costo de la cuota
-    handler: (_req, res, _next, opciones) => {
-      res.locals.sinCosto = true;
-      res.status(opciones.statusCode).json(opciones.message);
+    requestWasSuccessful: didNotCallModel,
+    // Rejected before querying Mercado Público: does not count against the quota cost limits
+    handler: (_req, res, _next, options) => {
+      res.locals.noCost = true;
+      res.status(options.statusCode).json(options.message);
     },
   };
-  const limiteAnalisis = limitador('analisis', {
-    ...opcionesAnalisis,
+  const analysisLimit = limiter('analysis', {
+    ...analysisOptions,
     windowMs: 60 * 60_000,
-    limit: o.limiteAnalisisPorHora ?? 10,
-    message: { error: 'Has pedido demasiados análisis nuevos en la última hora. Intenta más tarde.' },
+    limit: o.analysisPerHour ?? 10,
+    message: { error: 'You have requested too many new analyses in the last hour. Try again later.' },
   });
-  const limiteAnalisisGlobal = limitador('analisis-global', {
-    ...opcionesAnalisis,
+  const globalAnalysisLimit = limiter('analysis-global', {
+    ...analysisOptions,
     windowMs: 60 * 60_000,
-    limit: o.limiteAnalisisGlobalPorHora ?? 100,
+    limit: o.analysisGlobalPerHour ?? 100,
     keyGenerator: () => 'global',
     standardHeaders: false,
-    message: { error: 'El servicio alcanzó su límite de análisis de esta hora. Intenta más tarde.' },
+    message: { error: "The service reached this hour's analysis limit. Try again later." },
   });
-  // Tope de gasto diario: el horario solo no basta (24 × el límite horario)
-  const limiteAnalisisDiario = limitador('analisis-dia', {
-    ...opcionesAnalisis,
+  // Daily spending cap: the hourly one alone is not enough (24 × the hourly limit)
+  const dailyAnalysisLimit = limiter('analysis-day', {
+    ...analysisOptions,
     windowMs: 24 * 60 * 60_000,
-    limit: o.limiteAnalisisGlobalPorDia ?? 300,
+    limit: o.analysisGlobalPerDay ?? 300,
     keyGenerator: () => 'global',
     standardHeaders: false,
-    message: { error: 'El servicio alcanzó su límite de análisis de hoy. Intenta mañana.' },
+    message: { error: "The service reached today's analysis limit. Try again tomorrow." },
   });
 
-  // ─── Rutas ───────────────────────────────────────────────────────
+  // ─── Routes ──────────────────────────────────────────────────────
 
-  api.get('/salud', (_req, res) => {
-    res.json({ ok: true, modo: o.modoMock ? 'mock' : 'real', hoy: hoyEnChile(), analisis: !!o.analizador });
+  api.get('/health', (_req, res) => {
+    res.json({ ok: true, mode: o.mockMode ? 'mock' : 'real', today: todayInChile(), analysis: !!o.analyzer });
   });
 
-  // Intentos fallidos de token de admin por IP: frena la fuerza bruta sobre ADMIN_TOKEN
-  const limiteAdmin = limitador('admin', {
+  // Failed admin token attempts per IP: slows brute force on ADMIN_TOKEN
+  const adminLimit = limiter('admin', {
     windowMs: 15 * 60_000,
     limit: 10,
     skipSuccessfulRequests: true,
-    // Solo cuenta si se envió Authorization y no resultó válido
-    requestWasSuccessful: (req) => !req.get('authorization') || esAdmin(req, o.tokenAdmin),
-    message: { error: 'Demasiados intentos de autenticación. Intenta más tarde.' },
+    // Counts only if Authorization was sent and turned out invalid
+    requestWasSuccessful: (req) => !req.get('authorization') || isAdmin(req, o.adminToken),
+    message: { error: 'Too many authentication attempts. Try again later.' },
   });
 
-  api.get('/estado', limiteAdmin, async (req, res) => {
+  api.get('/status', adminLimit, async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    const modo = o.modoMock ? 'mock' : 'real';
-    const estado = await servicio.estado();
-    if (esAdmin(req, o.tokenAdmin)) {
-      res.json({ modo, ...estado });
+    const mode = o.mockMode ? 'mock' : 'real';
+    const status = await service.status();
+    if (isAdmin(req, o.adminToken)) {
+      res.json({ mode, ...status });
       return;
     }
-    // Público: solo el nivel de uso. Las cifras exactas y la caché ayudan a planificar abuso de la cuota.
-    const { usadas, limite } = estado.cuota;
-    res.json({ modo, cuota: { porcentaje: Math.min(100, Math.round((usadas / limite) * 100)) } });
+    // Public: only the usage level. Exact figures and the cache help plan quota abuse.
+    const { used, limit } = status.quota;
+    res.json({ mode, quota: { percent: Math.min(100, Math.round((used / limit) * 100)) } });
   });
 
-  api.use(['/licitaciones', '/ordenes-compra', '/proveedores'], limiteCosto, limiteCostoGlobal);
+  api.use(['/tenders', '/purchase-orders', '/suppliers'], costLimit, globalCostLimit);
 
-  api.get('/licitaciones', async (req, res) => {
-    const q = parsear(QueryLicitaciones, req.query);
-    const r = await servicio.buscarLicitaciones(q);
-    cacheHttp(res, 120, r.meta.desdeCache, r.meta.actualizado);
+  api.get('/tenders', async (req, res) => {
+    const q = parse(TendersQuery, req.query);
+    const r = await service.searchTenders(q);
+    httpCache(res, 120, r.meta.fromCache, r.meta.updatedAt);
     res.json(r);
   });
 
-  api.get('/licitaciones/:codigo', async (req, res) => {
-    const codigo = parsear(CodigoParam, req.params.codigo);
-    const { valor, desdeCache, actualizado } = await servicio.licitacion(codigo);
-    // Antes del 404: un 404 servido desde caché no debe contar como consulta nueva (limiteCosto)
-    cacheHttp(res, valor ? 300 : 60, desdeCache, actualizado); // 404: caché corta (puede publicarse luego)
-    if (!valor) throw new ErrorHttp(404, `No se encontró la licitación ${codigo}`);
-    res.json(valor);
+  api.get('/tenders/:code', async (req, res) => {
+    const code = parse(CodeParam, req.params.code);
+    const { value, fromCache, updatedAt } = await service.tender(code);
+    // Before the 404: a 404 served from cache must not count as a new query (costLimit)
+    httpCache(res, value ? 300 : 60, fromCache, updatedAt); // 404: short cache (it may be published later)
+    if (!value) throw new HttpError(404, `Tender ${code} not found`);
+    res.json(value);
   });
 
-  api.get('/licitaciones/:codigo/analisis', limiteAnalisis, limiteAnalisisGlobal, limiteAnalisisDiario, async (req, res) => {
-    if (!o.analizador) throw new ErrorHttp(404, 'El análisis con IA no está habilitado en este servidor');
-    const codigo = parsear(CodigoParam, req.params.codigo);
-    const lic = await servicio.licitacion(codigo);
-    // X-Cache refleja la consulta a Mercado Público (es lo que mide limiteCosto)
-    res.set('X-Cache', lic.desdeCache ? 'HIT' : 'MISS');
-    if (!lic.valor) throw new ErrorHttp(404, `No se encontró la licitación ${codigo}`);
-    const r = await o.analizador.analizar(lic.valor, () => {
-      res.locals.llamoModelo = true;
+  api.get('/tenders/:code/analysis', analysisLimit, globalAnalysisLimit, dailyAnalysisLimit, async (req, res) => {
+    if (!o.analyzer) throw new HttpError(404, 'AI analysis is not enabled on this server');
+    const code = parse(CodeParam, req.params.code);
+    const tender = await service.tender(code);
+    // X-Cache reflects the Mercado Público query (it is what costLimit measures)
+    res.set('X-Cache', tender.fromCache ? 'HIT' : 'MISS');
+    if (!tender.value) throw new HttpError(404, `Tender ${code} not found`);
+    const r = await o.analyzer.analyze(tender.value, () => {
+      res.locals.calledModel = true;
     });
-    // Privado: el análisis no cambia por usuario, pero no conviene que lo guarden CDNs intermedios
+    // Private: the analysis does not vary per user, but intermediate CDNs should not store it
     res.set('Cache-Control', 'private, max-age=3600');
-    res.set('X-Analisis-Cache', r.desdeCache ? 'HIT' : 'MISS');
-    res.json({ ...r.valor, desdeCache: r.desdeCache });
+    res.set('X-Analysis-Cache', r.fromCache ? 'HIT' : 'MISS');
+    res.json({ ...r.value, fromCache: r.fromCache });
   });
 
-  api.get('/ordenes-compra', async (req, res) => {
-    const q = parsear(QueryOrdenes, req.query);
-    const r = await servicio.buscarOrdenes(q);
-    cacheHttp(res, 120, r.meta.desdeCache, r.meta.actualizado);
+  api.get('/purchase-orders', async (req, res) => {
+    const q = parse(PurchaseOrdersQuery, req.query);
+    const r = await service.searchPurchaseOrders(q);
+    httpCache(res, 120, r.meta.fromCache, r.meta.updatedAt);
     res.json(r);
   });
 
-  api.get('/ordenes-compra/:codigo', async (req, res) => {
-    const codigo = parsear(CodigoParam, req.params.codigo);
-    const { valor, desdeCache, actualizado } = await servicio.ordenCompra(codigo);
-    // Antes del 404: un 404 servido desde caché no debe contar como consulta nueva (limiteCosto)
-    cacheHttp(res, valor ? 300 : 60, desdeCache, actualizado); // 404: caché corta (puede publicarse luego)
-    if (!valor) throw new ErrorHttp(404, `No se encontró la orden de compra ${codigo}`);
-    res.json(valor);
+  api.get('/purchase-orders/:code', async (req, res) => {
+    const code = parse(CodeParam, req.params.code);
+    const { value, fromCache, updatedAt } = await service.purchaseOrder(code);
+    // Before the 404: a 404 served from cache must not count as a new query (costLimit)
+    httpCache(res, value ? 300 : 60, fromCache, updatedAt); // 404: short cache (it may be published later)
+    if (!value) throw new HttpError(404, `Purchase order ${code} not found`);
+    res.json(value);
   });
 
-  api.get('/proveedores/:rut', async (req, res) => {
+  api.get('/suppliers/:rut', async (req, res) => {
     const rut = String(req.params.rut);
-    if (!RutParam.test(rut) || !validarRut(rut)) throw new ErrorHttp(400, 'RUT inválido. Revisa el dígito verificador.');
-    const { valor, desdeCache, actualizado } = await servicio.proveedor(rut);
-    // Antes del 404: un 404 servido desde caché no debe contar como consulta nueva (limiteCosto)
-    cacheHttp(res, valor ? 3600 : 60, desdeCache, actualizado); // 404: caché corta (puede publicarse luego)
-    if (!valor) throw new ErrorHttp(404, 'El RUT no está registrado como proveedor en Mercado Público');
-    res.json(valor);
+    if (!RutParam.test(rut) || !isValidRut(rut)) throw new HttpError(400, 'Invalid RUT. Check the check digit.');
+    const { value, fromCache, updatedAt } = await service.supplier(rut);
+    // Before the 404: a 404 served from cache must not count as a new query (costLimit)
+    httpCache(res, value ? 3600 : 60, fromCache, updatedAt); // 404: short cache (it may be published later)
+    if (!value) throw new HttpError(404, 'The RUT is not registered as a supplier in Mercado Público');
+    res.json(value);
   });
 
-  api.get('/compradores', async (req, res) => {
-    const q = parsear(QueryCompradores, req.query);
-    const r = await servicio.compradores(q.q, q.pagina, q.porPagina);
-    cacheHttp(res, 3600, r.meta.desdeCache, r.meta.actualizado);
+  api.get('/buyers', async (req, res) => {
+    const q = parse(BuyersQuery, req.query);
+    const r = await service.buyers(q.q, q.page, q.perPage);
+    httpCache(res, 3600, r.meta.fromCache, r.meta.updatedAt);
     res.json(r);
   });
 
@@ -367,11 +367,11 @@ export function crearApp(o: OpcionesApp) {
     res.json(openapi);
   });
 
-  api.use((_req, _res, next) => next(new ErrorHttp(404, 'Ruta no encontrada')));
+  api.use((_req, _res, next) => next(new HttpError(404, 'Route not found')));
 
   app.use('/api/v1', api);
 
-  // Servir el frontend compilado desde el mismo backend (opcional, para despliegue en un solo servicio)
+  // Serve the compiled frontend from the same backend (optional, for single-service deployments)
   if (o.webDist && existsSync(o.webDist)) {
     const dist = path.resolve(o.webDist);
     app.use(express.static(dist, { index: false, maxAge: '1h' }));
@@ -381,48 +381,48 @@ export function crearApp(o: OpcionesApp) {
     });
   }
 
-  // ─── Manejo de errores ───────────────────────────────────────────
+  // ─── Error handling ──────────────────────────────────────────────
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    if (err instanceof ErrorHttp) {
-      res.status(err.status).json({ error: err.message, detalles: err.detalles });
+    if (err instanceof HttpError) {
+      res.status(err.status).json({ error: err.message, details: err.details });
       return;
     }
-    if (err instanceof AgentesError) {
-      if (err.reintentarSeg) res.set('Retry-After', String(err.reintentarSeg));
+    if (err instanceof AgentsError) {
+      if (err.retryAfterSec) res.set('Retry-After', String(err.retryAfterSec));
       res.status(err.status).json({ error: err.message });
       return;
     }
-    if (err instanceof CuotaAgotadaError) {
-      res.locals.sinCosto = true; // rechazada antes de llamar a la API
-      res.status(429).json({ error: 'Se agotó la cuota diaria de consultas a Mercado Público. Vuelve mañana.' });
+    if (err instanceof QuotaExceededError) {
+      res.locals.noCost = true; // rejected before calling the API
+      res.status(429).json({ error: 'The daily quota of Mercado Público queries is exhausted. Come back tomorrow.' });
       return;
     }
-    if (err instanceof ServicioNoDisponibleError) {
-      // Circuito abierto o cola llena: no se llamó a la API, así que no descuenta los límites de costo.
-      // Si contara, con Mercado Público caído el tráfico normal agotaría el presupuesto global.
-      res.locals.sinCosto = true;
+    if (err instanceof ServiceUnavailableError) {
+      // Open circuit or full queue: the API was not called, so it does not count against the cost limits.
+      // If it counted, with Mercado Público down normal traffic would exhaust the global budget.
+      res.locals.noCost = true;
       res.set('Retry-After', '30');
       res.status(503).json({ error: err.message });
       return;
     }
     if (err instanceof MercadoPublicoError) {
-      // No reenviar el texto crudo de la API oficial: puede revelar el estado del ticket o datos internos.
-      console.error(`[MP] error status=${err.status ?? '-'} codigo=${err.codigo ?? '-'}: ${err.message}`);
+      // The official API's raw text is not forwarded: it may reveal the ticket status or internal data.
+      console.error(`[MP] error status=${err.status ?? '-'} code=${err.code ?? '-'}: ${err.message}`);
       const status = err.status && err.status >= 400 && err.status < 500 ? err.status : 502;
       res.status(status).json({
-        error: status === 502 ? 'Mercado Público no respondió correctamente. Intenta nuevamente en unos minutos.' : 'La consulta no pudo procesarse.',
+        error: status === 502 ? 'Mercado Público did not respond correctly. Try again in a few minutes.' : 'The query could not be processed.',
       });
       return;
     }
-    // Errores 4xx de Express/body-parser (p. ej. URL mal codificada '%E0%A4%A'): no son fallos del servidor
+    // 4xx errors from Express/body-parser (e.g. a badly encoded URL '%E0%A4%A'): not server failures
     const st = (err as { status?: unknown; statusCode?: unknown })?.status ?? (err as { statusCode?: unknown })?.statusCode;
     if (typeof st === 'number' && st >= 400 && st < 500) {
-      res.status(st).json({ error: 'Petición inválida' });
+      res.status(st).json({ error: 'Invalid request' });
       return;
     }
     console.error(err);
-    res.status(500).json({ error: 'Error interno del servidor' });
+    res.status(500).json({ error: 'Internal server error' });
   });
 
   return app;

@@ -1,215 +1,253 @@
 # Mercado Público Kit 🇨🇱
 
-Proyecto completo para trabajar con la **API pública de Mercado Público (ChileCompra)** y llevarla a una **web** o a una **app móvil**.
+A complete toolkit to work with the **public API of Mercado Público (ChileCompra)**, Chile's government procurement platform, and bring it to a **website** or a **mobile app**.
 
 ```
 mercado-publico-kit/
-├── packages/sdk/     → Cliente TypeScript tipado de la API oficial (reutilizable en cualquier proyecto Node)
-├── apps/api/         → Backend seguro: oculta el ticket, cachea, controla la cuota y expone una API REST limpia
-├── apps/web/         → Web React instalable (PWA) + empaquetado nativo Android/iOS con Capacitor
-├── apps/agents/      → Servicio Python (FastAPI) de agentes: análisis de licitaciones con Claude (opcional)
-├── docs/             → Guía de integración (React Native, Flutter, otros clientes) y despliegue
-├── Dockerfile        → Imagen única backend + web
+├── packages/sdk/     → Typed TypeScript client for the official API (reusable in any Node project)
+├── apps/api/         → Secure backend: hides the ticket, caches, controls the quota and exposes a clean REST API
+├── apps/web/         → Installable React web app (PWA) + native Android/iOS packaging with Capacitor
+├── apps/agents/      → Python (FastAPI) agents service: AI tender analysis with the LLM provider of your choice (optional)
+├── docs/             → Integration guide (React Native, Flutter, other clients) and deployment
+├── Dockerfile        → Single image: backend + web
 └── docker-compose.yml
 ```
 
-## ¿Por qué un backend y no llamar a la API directamente desde la app?
+## Why a backend instead of calling the API directly from the app?
 
-La API oficial tiene restricciones que hacen inviable llamarla directo desde un navegador o un celular:
+The official API has restrictions that make calling it directly from a browser or a phone unworkable:
 
-| Restricción de la API oficial | Cómo lo resuelve este kit |
+| Official API restriction | How this kit solves it |
 |---|---|
-| **Un ticket por persona**, personal y ligado a tu Clave Única | El ticket vive solo en el servidor (`.env`). La app nunca lo ve. |
-| **10.000 peticiones diarias** por ticket, no ampliable | Caché por tipo de dato (histórico 12 h, hoy 10 min, organismos 24 h) + contador de cuota con freno antes del límite. |
-| **Rechaza peticiones simultáneas** del mismo ticket | Cola serial con pausa mínima entre llamadas + reintentos con backoff. |
-| Uso abusivo puede **bloquear el ticket o la IP** | Rate limit por cliente hacia tu backend y deduplicación: 100 usuarios pidiendo lo mismo = 1 llamada. |
-| Fechas en `ddmmaaaa`, RUT con puntos y guion, estados con faltas de ortografía | El SDK normaliza todo: usas `YYYY-MM-DD`, RUT en cualquier formato y enums tipados. |
-| Respuestas enormes (todas las licitaciones activas) | El backend pagina, filtra por texto (sin tildes) y ordena. |
+| **One ticket per person**, personal and tied to your Clave Única | The ticket lives only on the server (`.env`). The app never sees it. |
+| **10,000 requests per day** per ticket, cannot be raised | Per-data-type cache (history 12 h, today 10 min, buyers 24 h) + a quota counter that brakes before the limit. |
+| **Rejects simultaneous requests** from the same ticket | Serial queue with a minimum pause between calls + retries with backoff. |
+| Abusive use can **block the ticket or the IP** | Per-client rate limit to your backend and deduplication: 100 users asking for the same thing = 1 call. |
+| Dates as `ddmmyyyy`, RUTs with dots and dash, misspelled statuses | The SDK normalizes everything: you use `YYYY-MM-DD`, RUTs in any format and typed enums. |
+| Huge responses (all active tenders) | The backend paginates, filters by text (accent-insensitive) and sorts. |
 
-## Inicio rápido
+## Quick start
 
-Requisitos: **Node.js 20+**.
+Requirements: **Node.js 20+**.
 
 ```bash
 npm install
 cp .env.example .env
 
-# Opción A: sin ticket, con datos de ejemplo ficticios
+# Option A: no ticket, with fictitious sample data
 npm run dev:mock
 
-# Opción B: con tu ticket real (edita MP_TICKET en .env)
+# Option B: with your real ticket (edit MP_TICKET in .env)
 npm run dev
 ```
 
 - Web: http://localhost:5173
-- API: http://localhost:3001/api/v1/salud
-- Especificación OpenAPI: http://localhost:3001/api/v1/openapi.json (ábrela en editor.swagger.io o impórtala en Postman)
+- API: http://localhost:3001/api/v1/health
+- OpenAPI spec: http://localhost:3001/api/v1/openapi.json (open it in editor.swagger.io or import it into Postman)
 
-### Obtener el ticket
+### Getting a ticket
 
-Se solicita en https://www.chilecompra.cl/api/ con Clave Única; llega por correo. Es uno por persona.
+Request it at https://www.chilecompra.cl/api/ with Clave Única; it arrives by email. There is one per person.
 
-## Endpoints del backend (`/api/v1`)
+## Backend endpoints (`/api/v1`)
 
-| Método y ruta | Descripción | Parámetros |
+| Method and path | Description | Parameters |
 |---|---|---|
-| `GET /licitaciones` | Buscar licitaciones | `estado` (activas, publicada, cerrada, desierta, adjudicada, revocada, suspendida, todos), `fecha` (YYYY-MM-DD), `organismo`, `proveedor`, `q`, `orden` (cierre_asc, cierre_desc, nombre), `pagina`, `porPagina` (máx. 200) |
-| `GET /licitaciones/:codigo` | Detalle completo (comprador, fechas, ítems, adjudicación) | — |
-| `GET /licitaciones/:codigo/analisis` | Análisis con IA: resumen, condiciones, fechas clave, riesgos y preguntas sugeridas. Solo si el servicio de agentes está activado (`/salud` → `analisis: true`); cacheado 7 días | — |
-| `GET /ordenes-compra` | Buscar órdenes de compra | `estado` (enviadaproveedor, aceptada, cancelada, recepcionconforme, pendienterecepcion, …, todos), `fecha`, `organismo`, `proveedor`, `q`, `pagina`, `porPagina` |
-| `GET /ordenes-compra/:codigo` | Detalle completo (montos, proveedor, ítems) | — |
-| `GET /proveedores/:rut` | Código de proveedor a partir del RUT (valida dígito verificador) | — |
-| `GET /compradores` | Buscar organismos compradores | `q`, `pagina`, `porPagina` |
-| `GET /estado` | Porcentaje de cuota usado hoy. Con `Authorization: Bearer <ADMIN_TOKEN>`: cifras exactas y estadísticas de caché | — |
-| `GET /salud` | Healthcheck | — |
+| `GET /tenders` | Search tenders | `status` (activas, publicada, cerrada, desierta, adjudicada, revocada, suspendida, todos), `date` (YYYY-MM-DD), `buyer`, `supplier`, `q`, `sort` (closing_asc, closing_desc, name), `page`, `perPage` (max. 200) |
+| `GET /tenders/:code` | Full detail (buyer, dates, items, award) | — |
+| `GET /tenders/:code/analysis` | AI analysis: summary, conditions, key dates, risks and suggested questions. Only if the agents service is enabled (`/health` → `analysis: true`); cached for 7 days | — |
+| `GET /purchase-orders` | Search purchase orders | `status` (enviadaproveedor, aceptada, cancelada, recepcionconforme, pendienterecepcion, …, todos), `date`, `buyer`, `supplier`, `q`, `page`, `perPage` |
+| `GET /purchase-orders/:code` | Full detail (amounts, supplier, items) | — |
+| `GET /suppliers/:rut` | Supplier code from a RUT (validates the check digit) | — |
+| `GET /buyers` | Search government buyers | `q`, `page`, `perPage` |
+| `GET /status` | Percentage of today's quota used. With `Authorization: Bearer <ADMIN_TOKEN>`: exact figures and cache stats | — |
+| `GET /health` | Healthcheck | — |
 
-Respuesta de los listados:
+`status` values are passed through to the official API, so they keep its Spanish names.
+
+List response:
 
 ```json
 {
   "total": 1873,
-  "pagina": 1,
-  "porPagina": 25,
-  "items": [{ "CodigoExterno": "1509-5-L114", "Nombre": "…", "CodigoEstado": 5, "EstadoNombre": "Publicada", "FechaCierre": "2026-11-20T15:00:00" }],
-  "meta": { "desdeCache": true, "actualizado": "2026-11-19T03:48:08.181Z", "fechaConsulta": null }
+  "page": 1,
+  "perPage": 25,
+  "items": [{ "CodigoExterno": "1509-5-L114", "Nombre": "…", "CodigoEstado": 5, "statusName": "Published", "FechaCierre": "2026-11-20T15:00:00" }],
+  "meta": { "fromCache": true, "updatedAt": "2026-11-19T03:48:08.181Z", "queryDate": null }
 }
 ```
 
-Errores: `{ "error": "mensaje legible", "detalles": [...] }` con 400 (parámetros), 404 (no existe), 429 (límite/cuota), 502 (falla de Mercado Público).
+Item fields (`CodigoExterno`, `Nombre`, …) are the official API's own names and are returned unchanged.
 
-## La web / app
+Errors: `{ "error": "readable message", "details": [...] }` with 400 (parameters), 404 (not found), 429 (limit/quota), 502 (Mercado Público failure).
 
-Funciones incluidas:
+## The web / app
 
-- **Inicio**: buscador universal (palabra clave o código pegado), KPIs del día y licitaciones que cierran en ≤ 3 días.
-- **Licitaciones**: filtros por estado, fecha, organismo y texto; orden por cierre; aviso de "cierra pronto"; detalle con fechas clave, montos, ítems y adjudicación; enlace a la ficha oficial y botón compartir (usa la hoja nativa en móvil).
-- **Órdenes de compra**: filtros y detalle con totales, comprador, proveedor e ítems; enlace cruzado a la licitación de origen.
-- **Proveedores**: RUT → código → sus órdenes y licitaciones.
-- **Compradores**: buscador de organismos con accesos directos.
-- **Favoritos**: guardados en el dispositivo, con exportación a CSV (abre en Excel).
-- Filtros en la URL (los enlaces se pueden compartir), modo oscuro automático, diseño móvil con barra inferior, funciona offline con lo último consultado.
+Included features:
 
-### Instalar como app
+- **Home**: universal search box (keyword or pasted code), today's KPIs and tenders closing in ≤ 3 days.
+- **Tenders**: filters by status, date, buyer and text; sort by closing date; "closing soon" notice; detail with key dates, amounts, items and award; link to the official record and a share button (uses the native share sheet on mobile).
+- **Purchase orders**: filters and detail with totals, buyer, supplier and items; cross-link to the originating tender.
+- **Suppliers**: RUT → code → their orders and tenders.
+- **Buyers**: government body search with shortcuts.
+- **Saved**: stored on the device, with CSV export (opens in Excel).
+- Filters in the URL (links can be shared), automatic dark mode, mobile layout with a bottom bar, works offline with the latest data viewed.
 
-**PWA (sin tiendas):** al abrir la web publicada con HTTPS, el navegador ofrece "Instalar app" / "Agregar a pantalla de inicio".
+### Installing as an app
 
-**App nativa Android/iOS con Capacitor:**
+**PWA (no app stores):** when you open the published site over HTTPS, the browser offers "Install app" / "Add to home screen".
+
+**Native Android/iOS app with Capacitor:**
 
 ```bash
-# 1. En .env, apunta a tu backend PÚBLICO (dentro de la app no hay proxy):
-#    VITE_API_URL=https://api.tudominio.cl
-# 2. Cambia appId en apps/web/capacitor.config.ts (ej: cl.tuempresa.licitaciones)
+# 1. In .env, point to your PUBLIC backend (there is no proxy inside the app):
+#    VITE_API_URL=https://api.yourdomain.com
+# 2. Change appId in apps/web/capacitor.config.ts (e.g. com.yourcompany.tenders)
 cd apps/web
-npx cap add android          # o: npx cap add ios (requiere macOS + Xcode)
-npm run cap:android          # compila, sincroniza y abre Android Studio
+npx cap add android          # or: npx cap add ios (requires macOS + Xcode)
+npm run cap:android          # builds, syncs and opens Android Studio
 ```
 
-Agrega `capacitor://localhost` (iOS) y `https://localhost` (Android) a `CORS_ORIGINS` del backend.
+Add `capacitor://localhost` (iOS) and `https://localhost` (Android) to the backend's `CORS_ORIGINS`.
 
-## Usar solo el SDK
+## Using only the SDK
 
 ```ts
 import { MercadoPublicoClient } from '@mp/sdk';
 
 const mp = new MercadoPublicoClient({ ticket: process.env.MP_TICKET! });
 
-const activas = await mp.licitacionesActivas();
-const adjudicadas = await mp.listarLicitaciones({ fecha: '2026-11-18', estado: 'adjudicada' });
-const lic = await mp.obtenerLicitacion('1509-5-L114');
-const prov = await mp.buscarProveedor('76.543.210-3');
-const ocs = await mp.listarOrdenesCompra({ fecha: '2026-11-18', codigoProveedor: prov?.CodigoEmpresa });
-console.log(mp.estadoCuota()); // { dia, usadas, limite, restantes }
+const active = await mp.activeTenders();
+const awarded = await mp.listTenders({ date: '2026-11-18', status: 'adjudicada' });
+const tender = await mp.getTender('1509-5-L114');
+const supplier = await mp.findSupplier('76.543.210-3');
+const orders = await mp.listPurchaseOrders({ date: '2026-11-18', supplierCode: supplier?.CodigoEmpresa });
+console.log(mp.quotaStatus()); // { day, used, limit, remaining }
 ```
 
-También incluye utilidades: `validarRut`, `formatearRut`, `calcularDv`, `formatearFechaMP`, `hoyEnChile`, y tablas de estados y tipos de licitación.
+It also includes utilities: `isValidRut`, `formatRut`, `computeRutCheckDigit`, `formatMpDate`, `todayInChile`, and tables of tender statuses and types.
 
-## Despliegue
+## Deployment
 
 ```bash
-docker compose up -d --build     # backend + web + Redis + Postgres; API en http://127.0.0.1:3001 (publícala con un proxy inverso con TLS)
+docker compose up -d --build     # backend + web + Redis + Postgres; API at http://127.0.0.1:3001 (expose it through a TLS reverse proxy)
 ```
 
-Requiere `REDIS_PASSWORD` y `POSTGRES_PASSWORD` en `.env`. Redis y Postgres quedan en una red interna sin salida a internet.
+Requires `REDIS_PASSWORD` and `POSTGRES_PASSWORD` in `.env`. Redis and Postgres sit on an internal network with no internet access.
 
-- **Redis** (`REDIS_URL`): caché, rate limits y cuota diaria compartidos, para correr **varias instancias** sin que cada una gaste cuota por separado. Si Redis cae, la API sigue con caché en memoria.
-- **Postgres** (`DATABASE_URL`): guarda el histórico de licitaciones, órdenes de compra y compradores consultados (ya sin datos personales). Sirve para análisis y agentes sin gastar cuota, y como respaldo del detalle si Mercado Público falla o se agota la cuota. Las migraciones se aplican solas al arrancar. **Respáldalo** (`pg_dump`).
+- **Redis** (`REDIS_URL`): shared cache, rate limits and daily quota, so you can run **several instances** without each one spending quota separately. If Redis goes down, the API keeps working with an in-memory cache.
+- **Postgres** (`DATABASE_URL`): stores the history of tenders, purchase orders and buyers queried (with personal data already removed). Useful for analysis and agents without spending quota, and as a fallback for detail pages if Mercado Público fails or the quota runs out. Migrations run automatically at startup. **Back it up** (`pg_dump`).
 
-Ambos son opcionales: sin ellos el backend funciona como antes, en memoria y con una sola instancia. Para desarrollo: `docker compose -f docker-compose.dev.yml up -d`. Más detalles en [`docs/INTEGRACION.md`](docs/INTEGRACION.md).
+Both are optional: without them the backend runs in memory with a single instance. For development: `docker compose -f docker-compose.dev.yml up -d`. More details in [`docs/INTEGRATION.md`](docs/INTEGRATION.md).
 
-### Agentes (análisis con IA, opcional)
+### Upgrading from a previous version
 
-`apps/agents` es un servicio Python (FastAPI + SDK de Anthropic) que analiza licitaciones con Claude (`claude-opus-5-5`, salida estructurada). Arquitectura:
+Version 2 renamed the API routes, query parameters, SDK methods, environment variables and database tables to English:
+
+- **Stop every instance before upgrading** (no rolling update): old instances would query tables that no longer exist, and they use different Redis keys for the quota and the analysis lock, so the same analysis could be paid twice.
+- Rename your `.env` variables (see the table below and `.env.example`). The backend and the agents service refuse to start if they find a v1 name, and tell you the new one.
+- The database is migrated automatically at startup (migration 2 renames tables and columns).
+- The shared Redis quota counter uses a new key, so the daily count starts again from zero on the day you deploy.
+- Clients of the REST API must switch to the new routes and parameters.
+
+### Agents (AI analysis, optional)
+
+`apps/agents` is a Python service (FastAPI) that analyzes tenders with an LLM and returns a validated, structured result. It is **provider-agnostic**: choose the provider with `AGENTS_PROVIDER`.
+
+| `AGENTS_PROVIDER` | API used | `AGENTS_MODEL` | Key |
+|---|---|---|---|
+| `anthropic` (default) | Anthropic SDK, native structured output | optional (default `claude-opus-5-5`) | `AGENTS_API_KEY` or `ANTHROPIC_API_KEY` |
+| `openai` | OpenAI | required | `AGENTS_API_KEY` |
+| `deepseek` | DeepSeek (OpenAI-compatible) | required | `AGENTS_API_KEY` |
+| `kimi` | Moonshot AI / Kimi (OpenAI-compatible) | required | `AGENTS_API_KEY` |
+| `gemini` | Google Gemini (OpenAI-compatible endpoint) | required | `AGENTS_API_KEY` |
+| `openai-compatible` | Any OpenAI-compatible endpoint (OpenRouter, Mistral, Groq, Ollama, vLLM…) set in `AGENTS_BASE_URL` | required | `AGENTS_API_KEY` (optional for local servers) |
+
+Non-Anthropic providers are called through the OpenAI SDK in JSON mode; the response is validated against the same schema, and an invalid answer returns an error instead of bad data. Use a model that follows JSON instructions reliably. `AGENTS_OUTPUT_LANGUAGE` (default `English`) sets the language of the analysis, e.g. `Spanish`.
+
+Architecture:
 
 ```
-Web ──► API Node ──(red interna, token)──► agentes (Python) ──► API de Anthropic
-          │ límites, caché 7 días, quita datos personales
-          └─ Redis / Postgres / Mercado Público (el servicio Python no los ve)
+Web ──► Node API ──(internal network, token)──► agents (Python) ──► LLM provider API
+          │ limits, 7-day cache, strips personal data
+          └─ Redis / Postgres / Mercado Público (the Python service never sees them)
 ```
 
-- El servicio Python **no recibe** el ticket de Mercado Público ni credenciales de Redis/Postgres: la API Node le envía solo los campos públicos de la licitación.
-- Cada análisis nuevo cuesta en la API de Anthropic. Lo acotan `AGENTES_ANALISIS_POR_HORA` (por IP), `AGENTES_ANALISIS_GLOBAL_POR_HORA` y `AGENTES_ANALISIS_GLOBAL_POR_DIA` (totales); un análisis en caché no cuenta. Cada análisis envía como mucho ~60.000 caracteres de texto (descripción + hasta 100 ítems).
-- **Configura además un límite de gasto mensual en el workspace de Anthropic** (Console → Limits): es la última barrera si algo falla.
-- Correos, teléfonos y RUT que aparezcan en textos libres se enmascaran antes de enviarlos.
-- Si la licitación cambia, cambia su huella y se analiza de nuevo.
-- Un análisis nuevo puede tardar hasta ~3 minutos. Si hay un proxy inverso delante, sube su timeout para esa ruta (nginx: `proxy_read_timeout 240s;` en `location ~ /analisis$`).
-- La red `egreso` del contenedor da salida a internet sin filtrar destinos; para restringirla a `api.anthropic.com` usa un proxy de egreso o el firewall del host.
+- The Python service **does not receive** the Mercado Público ticket or Redis/Postgres credentials: the Node API sends it only the tender's public fields.
+- Every new analysis costs money with your provider. It is capped by `AGENTS_ANALYSIS_PER_HOUR` (per IP), `AGENTS_ANALYSIS_GLOBAL_PER_HOUR` and `AGENTS_ANALYSIS_GLOBAL_PER_DAY` (totals); a cached analysis doesn't count. Each analysis sends at most ~60,000 characters of text (description + up to 100 items).
+- **Also set a monthly spending limit in your provider's console**: it is the last line of defense if something fails.
+- Emails, phone numbers and RUTs found in free text are masked before sending.
+- If the tender changes, or you switch provider or model, its fingerprint changes and it is analyzed again.
+- With an API key, `AGENTS_BASE_URL` must use `https://` unless it points to localhost or a private network.
+- A new analysis can take up to ~3 minutes. If there is a reverse proxy in front, raise its timeout for that route (nginx: `proxy_read_timeout 240s;` in `location ~ /analysis$`).
+- The container's `egress` network allows outbound internet without filtering destinations; to restrict it to your provider's host use an egress proxy or the host firewall.
 
 ```bash
-# Docker: en .env define AGENTES_URL=http://agentes:8000, AGENTES_TOKEN (openssl rand -hex 32) y ANTHROPIC_API_KEY
-docker compose --profile agentes up -d --build
+# Docker: in .env set AGENTS_URL=http://agents:8000, AGENTS_TOKEN (openssl rand -hex 32),
+# AGENTS_PROVIDER, AGENTS_MODEL and AGENTS_API_KEY
+docker compose --profile agents up -d --build
 
-# Local (requiere uv): en otra terminal, con AGENTES_TOKEN y ANTHROPIC_API_KEY exportadas
-cd apps/agents && uv run uvicorn agentes.main:crear_app --factory --port 8000
-# y en .env del backend: AGENTES_URL=http://localhost:8000 y el mismo AGENTES_TOKEN
+# Local (requires uv): in another terminal, with the AGENTS_* variables exported
+cd apps/agents && uv run uvicorn mp_agents.main:create_app --factory --port 8000
+# and in the backend .env: AGENTS_URL=http://localhost:8000 and the same AGENTS_TOKEN
 ```
 
-## Pruebas
+## Tests
 
 ```bash
-npm test          # SDK (URL, reintentos, cola, cuota, RUT, ticket oculto) y backend (caché, validación, CORS, CSP, config, errores, histórico)
+npm test          # SDK (URL, retries, queue, quota, RUT, hidden ticket) and backend (cache, validation, CORS, CSP, config, errors, history)
 npm run typecheck
 
-# Integración con Redis y Postgres reales (se saltan si no están definidas). Usa una BD aparte: se borra.
+# Integration with real Redis and Postgres (skipped if not set). Use a separate DB: it gets wiped.
 docker compose -f docker-compose.dev.yml exec postgres createdb -U mp mp_test
 TEST_REDIS_URL=redis://localhost:6379/15 TEST_DATABASE_URL=postgres://mp:mp_dev@localhost:5432/mp_test npm test
 
-# Servicio de agentes (no llama a la API de Anthropic: usa dobles)
+# Agents service (never calls a real model API: uses test doubles)
 cd apps/agents && uv run pytest && uv run ruff check .
 ```
 
-## Variables de entorno
+## Environment variables
 
-| Variable | Por defecto | Descripción |
+| Variable | Default | Description |
 |---|---|---|
-| `MP_TICKET` | — | Ticket de ChileCompra (obligatorio salvo en modo mock) |
-| `MP_MOCK` | `false` | Usa datos de ejemplo ficticios |
-| `PORT` | `3001` | Puerto del backend |
-| `CORS_ORIGINS` | `http://localhost:5173,…` | Orígenes permitidos, separados por coma |
-| `MP_DAILY_LIMIT` | `9500` | Freno de cuota diaria (el máximo oficial es 10.000) |
-| `MP_MIN_INTERVAL_MS` | `250` | Pausa entre llamadas a la API oficial |
-| `CLIENT_RATE_LIMIT_PER_MIN` | `120` | Peticiones por minuto por IP (IPv6: por subred /56) hacia tu backend |
-| `CLIENT_MISS_LIMIT_PER_HOUR` | `150` | Consultas nuevas (no cacheadas) por IP y hora |
-| `CLIENT_MISS_GLOBAL_PER_HOUR` | 15 % de `MP_DAILY_LIMIT` | Consultas nuevas por hora sumando a todos los clientes |
-| `CACHE_MEMORIA_MAX_CHARS` | `15000000` | Tope de la caché en memoria (caracteres de JSON) |
-| `HISTORICO_RETENCION_DIAS` | `730` | Días que se conserva el histórico desde su última actualización |
-| `WEB_DIST` | — | Carpeta del build web para servirlo desde el backend |
-| `TRUST_PROXY` | — | Ponlo en `1` si estás detrás de un proxy/balanceador |
-| `REDIS_URL` | — | Redis para caché, rate limits y cuota compartidos entre instancias |
-| `DATABASE_URL` | — | Postgres para el histórico |
-| `AGENTES_URL` | — | URL del servicio de agentes (activa el análisis con IA) |
-| `AGENTES_TOKEN` | — | Secreto compartido backend ↔ agentes (mín. 32 caracteres) |
-| `AGENTES_ANALISIS_POR_HORA` | `10` | Análisis nuevos por IP y hora |
-| `AGENTES_ANALISIS_GLOBAL_POR_HORA` | `100` | Análisis nuevos por hora sumando a todos los clientes |
-| `AGENTES_ANALISIS_GLOBAL_POR_DIA` | `300` | Análisis nuevos por día sumando a todos los clientes (tope de gasto) |
-| `ANTHROPIC_API_KEY` | — | Clave de Anthropic (solo la usa el servicio de agentes) |
-| `VITE_API_URL` | vacío | URL del backend para el frontend (necesaria en la app nativa) |
+| `MP_TICKET` | — | ChileCompra ticket (required except in mock mode) |
+| `MP_MOCK` | `false` | Use fictitious sample data |
+| `PORT` | `3001` | Backend port |
+| `CORS_ORIGINS` | `http://localhost:5173,…` | Allowed origins, comma-separated |
+| `MP_DAILY_LIMIT` | `9500` | Daily quota brake (the official maximum is 10,000) |
+| `MP_MIN_INTERVAL_MS` | `250` | Pause between calls to the official API |
+| `CLIENT_RATE_LIMIT_PER_MIN` | `120` | Requests per minute per IP (IPv6: per /56 subnet) to your backend |
+| `CLIENT_MISS_LIMIT_PER_HOUR` | `150` | New (uncached) queries per IP per hour |
+| `CLIENT_MISS_GLOBAL_PER_HOUR` | 15 % of `MP_DAILY_LIMIT` | New queries per hour across all clients |
+| `CACHE_MEMORY_MAX_CHARS` | `15000000` | In-memory cache cap (JSON characters) |
+| `HISTORY_RETENTION_DAYS` | `730` | Days history is kept since its last update |
+| `WEB_DIST` | — | Web build folder to serve it from the backend |
+| `TRUST_PROXY` | — | Set to `1` if you are behind a proxy/load balancer |
+| `ADMIN_TOKEN` | — | Token to see full `/status` details |
+| `REDIS_URL` | — | Redis for cache, rate limits and quota shared across instances |
+| `DATABASE_URL` | — | Postgres for history |
+| `AGENTS_URL` | — | Agents service URL (enables AI analysis) |
+| `AGENTS_TOKEN` | — | Shared secret backend ↔ agents (min. 32 characters) |
+| `AGENTS_ANALYSIS_PER_HOUR` | `10` | New analyses per IP per hour |
+| `AGENTS_ANALYSIS_GLOBAL_PER_HOUR` | `100` | New analyses per hour across all clients |
+| `AGENTS_ANALYSIS_GLOBAL_PER_DAY` | `300` | New analyses per day across all clients (spending cap) |
+| `AGENTS_PROVIDER` | `anthropic` | LLM provider (agents service only, see above) |
+| `AGENTS_MODEL` | — | Model name (required except with `anthropic`) |
+| `AGENTS_API_KEY` | — | Provider API key |
+| `AGENTS_BASE_URL` | — | Endpoint for `openai-compatible` |
+| `AGENTS_OUTPUT_LANGUAGE` | `English` | Language of the analysis |
+| `AGENTS_EFFORT` | `medium` | Reasoning effort (Anthropic only) |
+| `AGENTS_MAX_OUTPUT_TOKENS` | `16000` / `8000` | Output token cap (Anthropic / others) |
+| `VITE_API_URL` | empty | Backend URL for the frontend (needed in the native app) |
+| `VITE_CONTROLLER_NAME`, `VITE_CONTROLLER_RUT`, `VITE_PRIVACY_CONTACT` | — | Data controller details for the privacy page |
+| `VITE_AI_PROVIDER_NAME` | — | AI provider name shown on the privacy page |
 
-## Notas y límites conocidos
+## Notes and known limits
 
-- La API oficial **no publica un esquema formal ni códigos de error**; los tipos se basan en los campos observados y todo campo de detalle se trata como opcional.
-- Las búsquedas por fecha/estado devuelven **solo datos básicos** (código, nombre, estado, cierre). El detalle requiere una consulta por código (1 petición cada una), por eso el detalle se pide solo al abrirlo.
-- Filtrar por organismo o proveedor **exige una fecha**; si no la indicas, se usa la de hoy.
-- ChileCompra recomienda las descargas masivas entre 22:00 y 07:00, y puede modificar o suspender el servicio.
-- La **Compra Ágil** tiene documentación aparte y no está incluida.
-- **Presupuesto global de consultas nuevas** (`CLIENT_MISS_GLOBAL_PER_HOUR`): protege la cuota del día ante muchas IP, pero quien controle muchas subredes (p. ej. un /48 IPv6 = 256 subredes /56) puede agotarlo durante esa hora. Es un compromiso aceptado: el resto del servicio sigue respondiendo desde caché y Postgres, y la cuota diaria no se agota.
-- Este proyecto no es un servicio oficial de ChileCompra.
+- The official API **does not publish a formal schema or error codes**; types are based on observed fields and every detail field is treated as optional.
+- Searches by date/status return **only basic data** (code, name, status, closing). The detail requires one query per code (1 request each), which is why the detail is fetched only when opened.
+- Filtering by buyer or supplier **requires a date**; if you don't provide one, today's date is used.
+- ChileCompra recommends bulk downloads between 22:00 and 07:00, and may modify or suspend the service.
+- **Compra Ágil** has separate documentation and is not included.
+- **Global budget of new queries** (`CLIENT_MISS_GLOBAL_PER_HOUR`): protects the day's quota from many IPs, but whoever controls many subnets (e.g. an IPv6 /48 = 256 /56 subnets) can exhaust it for that hour. This is an accepted trade-off: the rest of the service keeps answering from cache and Postgres, and the daily quota is not exhausted.
+- This project is not an official ChileCompra service.

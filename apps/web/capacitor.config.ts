@@ -1,12 +1,12 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 /**
- * Configuración para empaquetar la web como app nativa Android/iOS con Capacitor.
- * Antes de compilar: define VITE_API_URL en .env con la URL PÚBLICA de tu backend
- * (p. ej. https://api.tudominio.cl) — dentro de la app no existe el proxy de Vite.
+ * Configuration to package the web app as a native Android/iOS app with Capacitor.
+ * Before building: set VITE_API_URL in .env to the PUBLIC URL of your backend
+ * (e.g. https://api.yourdomain.com) — the Vite proxy does not exist inside the app.
  */
 const config: CapacitorConfig = {
-  appId: 'cl.tuorganizacion.mercadopublico',
+  appId: 'com.yourorganization.mercadopublico',
   appName: 'Mercado Público Kit',
   webDir: 'dist',
   android: { allowMixedContent: false },

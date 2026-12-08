@@ -1,41 +1,41 @@
-import type { FechaEntrada } from './types.js';
+import type { DateInput } from './types.js';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
 /**
- * Convierte una fecha al formato `ddmmaaaa` que exige la API.
- * Acepta `Date`, `'YYYY-MM-DD'` o un `'ddmmaaaa'` ya formateado.
- * Las `Date` se interpretan en la hora local de quien ejecuta el código.
+ * Converts a date to the `ddmmyyyy` format the API requires.
+ * Accepts a `Date`, `'YYYY-MM-DD'` or an already formatted `'ddmmyyyy'`.
+ * `Date` objects are read in the local time zone of the running code.
  */
-export function formatearFechaMP(fecha: FechaEntrada): string {
-  if (fecha instanceof Date) {
-    if (Number.isNaN(fecha.getTime())) throw new RangeError('Fecha inválida');
-    return `${pad(fecha.getDate())}${pad(fecha.getMonth() + 1)}${fecha.getFullYear()}`;
+export function formatMpDate(date: DateInput): string {
+  if (date instanceof Date) {
+    if (Number.isNaN(date.getTime())) throw new RangeError('Invalid date');
+    return `${pad(date.getDate())}${pad(date.getMonth() + 1)}${date.getFullYear()}`;
   }
-  const s = fecha.trim();
+  const s = date.trim();
   if (/^\d{8}$/.test(s)) {
-    validarPartes(+s.slice(4), +s.slice(2, 4), +s.slice(0, 2));
+    validateParts(+s.slice(4), +s.slice(2, 4), +s.slice(0, 2));
     return s;
   }
   const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
   if (iso) {
     const [, y, m, d] = iso;
-    validarPartes(+y, +m, +d);
+    validateParts(+y, +m, +d);
     return `${d}${m}${y}`;
   }
-  throw new RangeError(`Formato de fecha no reconocido: "${fecha}". Usa YYYY-MM-DD o ddmmaaaa.`);
+  throw new RangeError(`Unrecognized date format: "${date}". Use YYYY-MM-DD or ddmmyyyy.`);
 }
 
-function validarPartes(y: number, m: number, d: number) {
+function validateParts(y: number, m: number, d: number) {
   const dt = new Date(y, m - 1, d);
   if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) {
-    throw new RangeError(`Fecha inexistente: ${y}-${pad(m)}-${pad(d)}`);
+    throw new RangeError(`Nonexistent date: ${y}-${pad(m)}-${pad(d)}`);
   }
 }
 
-/** Fecha de hoy en Chile continental, como 'YYYY-MM-DD'. */
-export function hoyEnChile(now: Date = new Date()): string {
-  // en-CA formatea como YYYY-MM-DD
+/** Today's date in continental Chile, as 'YYYY-MM-DD'. */
+export function todayInChile(now: Date = new Date()): string {
+  // en-CA formats as YYYY-MM-DD
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Santiago',
     year: 'numeric',
@@ -44,40 +44,40 @@ export function hoyEnChile(now: Date = new Date()): string {
   }).format(now);
 }
 
-/** Deja un RUT solo con dígitos y K mayúscula: '76.123.456-k' → '76123456K'. */
-export function limpiarRut(rut: string): string {
+/** Strips a RUT (Chilean tax ID) down to digits and an uppercase K: '76.123.456-k' → '76123456K'. */
+export function cleanRut(rut: string): string {
   return rut.replace(/[^0-9kK]/g, '').toUpperCase();
 }
 
-/** Calcula el dígito verificador (módulo 11) de un cuerpo de RUT. */
-export function calcularDv(cuerpo: string | number): string {
-  const digitos = String(cuerpo).replace(/\D/g, '');
-  let suma = 0;
+/** Computes the check digit (modulo 11) of a RUT body. */
+export function computeRutCheckDigit(body: string | number): string {
+  const digits = String(body).replace(/\D/g, '');
+  let sum = 0;
   let mult = 2;
-  for (let i = digitos.length - 1; i >= 0; i--) {
-    suma += Number(digitos[i]) * mult;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    sum += Number(digits[i]) * mult;
     mult = mult === 7 ? 2 : mult + 1;
   }
-  const res = 11 - (suma % 11);
+  const res = 11 - (sum % 11);
   return res === 11 ? '0' : res === 10 ? 'K' : String(res);
 }
 
-/** Valida un RUT chileno con cualquier formato. */
-export function validarRut(rut: string): boolean {
-  const limpio = limpiarRut(rut);
-  if (!/^\d{7,8}[0-9K]$/.test(limpio)) return false;
-  return calcularDv(limpio.slice(0, -1)) === limpio.slice(-1);
+/** Validates a Chilean RUT in any format. */
+export function isValidRut(rut: string): boolean {
+  const clean = cleanRut(rut);
+  if (!/^\d{7,8}[0-9K]$/.test(clean)) return false;
+  return computeRutCheckDigit(clean.slice(0, -1)) === clean.slice(-1);
 }
 
 /**
- * Formatea un RUT con puntos y guion, como lo exige `BuscarProveedor`:
+ * Formats a RUT with dots and a dash, as `BuscarProveedor` requires:
  * '761234567' → '76.123.456-7'.
  */
-export function formatearRut(rut: string): string {
-  const limpio = limpiarRut(rut);
-  if (limpio.length < 2) return limpio;
-  const cuerpo = limpio.slice(0, -1).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-  return `${cuerpo}-${limpio.slice(-1)}`;
+export function formatRut(rut: string): string {
+  const clean = cleanRut(rut);
+  if (clean.length < 2) return clean;
+  const body = clean.slice(0, -1).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${body}-${clean.slice(-1)}`;
 }
 
-export const esperar = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));

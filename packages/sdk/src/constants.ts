@@ -1,14 +1,14 @@
-/** URL base oficial de la API (v1). */
+/** Official API base URL (v1). */
 export const MP_BASE_URL = 'https://api.mercadopublico.cl/servicios/v1/publico';
 
-/** Límite oficial de peticiones por ticket al día (no modificable según ChileCompra). */
+/** Official daily request limit per ticket (cannot be changed, per ChileCompra). */
 export const MP_DAILY_LIMIT = 10_000;
 
 /**
- * Valores aceptados por el parámetro `estado` en licitaciones.
- * `activas` = todas las licitaciones publicadas a la fecha de consulta.
+ * Values accepted by the `estado` query parameter for tenders (sent to the API as-is).
+ * `activas` = every tender published as of the query date.
  */
-export const ESTADOS_LICITACION = [
+export const TENDER_STATUSES = [
   'activas',
   'publicada',
   'cerrada',
@@ -18,13 +18,13 @@ export const ESTADOS_LICITACION = [
   'suspendida',
   'todos',
 ] as const;
-export type EstadoLicitacion = (typeof ESTADOS_LICITACION)[number];
+export type TenderStatus = (typeof TENDER_STATUSES)[number];
 
 /**
- * Valores aceptados por el parámetro `estado` en órdenes de compra.
- * Ojo: algunos vienen mal escritos en la documentación oficial y la API los espera tal cual.
+ * Values accepted by the `estado` query parameter for purchase orders (sent to the API as-is).
+ * Note: some are misspelled in the official documentation and the API expects them that way.
  */
-export const ESTADOS_OC = [
+export const PURCHASE_ORDER_STATUSES = [
   'enviadaproveedor',
   'aceptada',
   'cancelada',
@@ -34,66 +34,66 @@ export const ESTADOS_OC = [
   'recepecionconformeincompleta',
   'todos',
 ] as const;
-export type EstadoOrdenCompra = (typeof ESTADOS_OC)[number];
+export type PurchaseOrderStatus = (typeof PURCHASE_ORDER_STATUSES)[number];
 
-/** Códigos de estado numéricos que devuelve la API en las licitaciones. */
-export const CODIGOS_ESTADO_LICITACION: Record<number, string> = {
-  5: 'Publicada',
-  6: 'Cerrada',
-  7: 'Desierta',
-  8: 'Adjudicada',
-  18: 'Revocada',
-  19: 'Suspendida',
+/** Numeric status codes the API returns for tenders. */
+export const TENDER_STATUS_CODES: Record<number, string> = {
+  5: 'Published',
+  6: 'Closed',
+  7: 'Void',
+  8: 'Awarded',
+  18: 'Revoked',
+  19: 'Suspended',
 };
 
-/** Códigos de estado numéricos que devuelve la API en las órdenes de compra. */
-export const CODIGOS_ESTADO_OC: Record<number, string> = {
-  4: 'Enviada a proveedor',
-  5: 'En proceso',
-  6: 'Aceptada',
-  9: 'Cancelada',
-  12: 'Recepción conforme',
-  13: 'Pendiente de recepcionar',
-  14: 'Recepcionada parcialmente',
-  15: 'Recepción conforme incompleta',
+/** Numeric status codes the API returns for purchase orders. */
+export const PURCHASE_ORDER_STATUS_CODES: Record<number, string> = {
+  4: 'Sent to supplier',
+  5: 'In progress',
+  6: 'Accepted',
+  9: 'Cancelled',
+  12: 'Received',
+  13: 'Pending receipt',
+  14: 'Partially received',
+  15: 'Received incomplete',
 };
 
-/** Etiquetas legibles para los estados de consulta. */
-export const ETIQUETAS_ESTADO_LICITACION: Record<EstadoLicitacion, string> = {
-  activas: 'Activas',
-  publicada: 'Publicada',
-  cerrada: 'Cerrada',
-  desierta: 'Desierta',
-  adjudicada: 'Adjudicada',
-  revocada: 'Revocada',
-  suspendida: 'Suspendida',
-  todos: 'Todos',
+/** Human-readable labels for the query statuses. */
+export const TENDER_STATUS_LABELS: Record<TenderStatus, string> = {
+  activas: 'Active',
+  publicada: 'Published',
+  cerrada: 'Closed',
+  desierta: 'Void',
+  adjudicada: 'Awarded',
+  revocada: 'Revoked',
+  suspendida: 'Suspended',
+  todos: 'All',
 };
 
-export const ETIQUETAS_ESTADO_OC: Record<EstadoOrdenCompra, string> = {
-  enviadaproveedor: 'Enviada a proveedor',
-  aceptada: 'Aceptada',
-  cancelada: 'Cancelada',
-  recepcionconforme: 'Recepción conforme',
-  pendienterecepcion: 'Pendiente de recepción',
-  recepcionaceptadacialmente: 'Recepcionada parcialmente',
-  recepecionconformeincompleta: 'Recepción conforme incompleta',
-  todos: 'Todos',
+export const PURCHASE_ORDER_STATUS_LABELS: Record<PurchaseOrderStatus, string> = {
+  enviadaproveedor: 'Sent to supplier',
+  aceptada: 'Accepted',
+  cancelada: 'Cancelled',
+  recepcionconforme: 'Received',
+  pendienterecepcion: 'Pending receipt',
+  recepcionaceptadacialmente: 'Partially received',
+  recepecionconformeincompleta: 'Received incomplete',
+  todos: 'All',
 };
 
-/** Tipos de licitación más comunes (campo `Tipo` / `CodigoTipo`). */
-export const TIPOS_LICITACION: Record<string, string> = {
-  L1: 'Licitación pública < 100 UTM',
-  LE: 'Licitación pública 100–1.000 UTM',
-  LP: 'Licitación pública 1.000–2.000 UTM',
-  LQ: 'Licitación pública 2.000–5.000 UTM',
-  LR: 'Licitación pública > 5.000 UTM',
-  LS: 'Licitación pública servicios personales especializados',
-  E2: 'Licitación privada < 100 UTM',
-  CO: 'Licitación privada 100–1.000 UTM',
-  B2: 'Licitación privada 1.000–2.000 UTM',
-  H2: 'Licitación privada 2.000–5.000 UTM',
-  I2: 'Licitación privada > 5.000 UTM',
-  O1: 'Licitación pública de obras',
-  O2: 'Licitación privada de obras',
+/** Most common tender types (`Tipo` / `CodigoTipo` field). UTM is a Chilean monthly tax unit. */
+export const TENDER_TYPES: Record<string, string> = {
+  L1: 'Public tender < 100 UTM',
+  LE: 'Public tender 100–1,000 UTM',
+  LP: 'Public tender 1,000–2,000 UTM',
+  LQ: 'Public tender 2,000–5,000 UTM',
+  LR: 'Public tender > 5,000 UTM',
+  LS: 'Public tender for specialized personal services',
+  E2: 'Private tender < 100 UTM',
+  CO: 'Private tender 100–1,000 UTM',
+  B2: 'Private tender 1,000–2,000 UTM',
+  H2: 'Private tender 2,000–5,000 UTM',
+  I2: 'Private tender > 5,000 UTM',
+  O1: 'Public works tender',
+  O2: 'Private works tender',
 };

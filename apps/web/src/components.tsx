@@ -1,75 +1,73 @@
 import { Check, ChevronLeft, ChevronRight, Inbox, Star, Trash2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { borrarDatosLocales } from './datosLocales';
 import { NavLink, useSearchParams } from 'react-router-dom';
-import { favoritos, useEsFavorito, type Favorito } from './favoritos';
-import { diasHasta, hace } from './formato';
+import { favorites, useIsFavorite, type Favorite } from './favorites';
+import { ago, daysUntil } from './format';
+import { clearLocalData } from './localData';
 
-/** Tono por estado (licitación u OC). Se muestra como un punto + texto, nunca solo color. */
-const TONO: Record<string, string> = {
-  Publicada: 'verde',
-  Aceptada: 'verde',
-  'Recepción conforme': 'verde',
-  Adjudicada: 'azul',
-  'Enviada a proveedor': 'azul',
-  Cerrada: 'gris',
-  'Pendiente de recepcionar': 'ambar',
-  Suspendida: 'ambar',
-  Desierta: 'rojo',
-  Revocada: 'rojo',
-  Cancelada: 'rojo',
+/** Tone per status (tender or purchase order). Shown as a dot + text, never color alone. */
+const TONE: Record<string, string> = {
+  Published: 'green',
+  Accepted: 'green',
+  Received: 'green',
+  Awarded: 'blue',
+  'Sent to supplier': 'blue',
+  Closed: 'gray',
+  'Pending receipt': 'amber',
+  Suspended: 'amber',
+  Void: 'red',
+  Revoked: 'red',
+  Cancelled: 'red',
 };
 
-export function Estado({ nombre }: { nombre?: string }) {
-  if (!nombre) return null;
+export function Status({ name }: { name?: string }) {
+  if (!name) return null;
   return (
-    <span className={`estado estado--${TONO[nombre] ?? 'gris'}`}>
+    <span className={`status status--${TONE[name] ?? 'gray'}`}>
       <i aria-hidden />
-      {nombre}
+      {name}
     </span>
   );
 }
 
-/** Días que faltan para el cierre: el dato que decide si alcanzas a postular. */
-export function Plazo({ cierre, abierta, grande }: { cierre?: string | null; abierta: boolean; grande?: boolean }) {
-  const d = abierta ? diasHasta(cierre) : null;
-  const clase = `plazo ${grande ? 'plazo--grande' : ''}`;
+/** Days left until closing: the figure that decides whether you can still bid. */
+export function Deadline({ closing, open, large }: { closing?: string | null; open: boolean; large?: boolean }) {
+  const d = open ? daysUntil(closing) : null;
+  const cls = `deadline ${large ? 'deadline--large' : ''}`;
   if (d == null || d < 0) {
     return (
-      <div className={`${clase} plazo--cerrado`} aria-label="Sin plazo vigente">
+      <div className={`${cls} deadline--closed`} aria-label="No open deadline">
         <strong aria-hidden>—</strong>
-        <span>cerrada</span>
+        <span>closed</span>
       </div>
     );
   }
-  const tono = d <= 1 ? 'rojo' : d <= 3 ? 'ambar' : '';
-  const texto = d === 0 ? 'Cierra hoy' : `Cierra en ${d} día${d === 1 ? '' : 's'}`;
+  const tone = d <= 1 ? 'red' : d <= 3 ? 'amber' : '';
+  const text = d === 0 ? 'Closes today' : `Closes in ${d} day${d === 1 ? '' : 's'}`;
   return (
-    <div className={`${clase} ${tono ? `plazo--${tono}` : ''}`} aria-label={texto} title={texto}>
-      <strong aria-hidden>{d === 0 ? 'Hoy' : d}</strong>
-      <span aria-hidden>{d === 0 ? 'cierra' : d === 1 ? 'día' : 'días'}</span>
+    <div className={`${cls} ${tone ? `deadline--${tone}` : ''}`} aria-label={text} title={text}>
+      <strong aria-hidden>{d === 0 ? 'Today' : d}</strong>
+      <span aria-hidden>{d === 0 ? 'closes' : d === 1 ? 'day' : 'days'}</span>
     </div>
   );
 }
 
-export function Cargando({ texto = 'Cargando…' }: { texto?: string }) {
+export function Loading({ text = 'Loading…' }: { text?: string }) {
   return (
-    <div className="cargando" role="status">
-      <span className="spinner" aria-hidden /> {texto}
+    <div className="loading" role="status">
+      <span className="spinner" aria-hidden /> {text}
     </div>
   );
 }
 
-/** Filas de relleno mientras llega la primera respuesta: reserva el espacio y evita saltos. */
-export function Esqueleto({ filas = 6, texto = 'Cargando…' }: { filas?: number; texto?: string }) {
+/** Placeholder rows while the first response arrives: reserves the space and avoids jumps. */
+export function Skeleton({ rows = 6, text = 'Loading…' }: { rows?: number; text?: string }) {
   return (
     <div role="status">
-      <span className="sr-only">
-        {texto}
-      </span>
-      <ul className="libro esqueleto" aria-hidden>
-        {Array.from({ length: filas }, (_, i) => (
-          <li className="fila" key={i}>
+      <span className="sr-only">{text}</span>
+      <ul className="ledger skeleton" aria-hidden>
+        {Array.from({ length: rows }, (_, i) => (
+          <li className="row" key={i}>
             <b />
             <div>
               <b style={{ width: '30%' }} />
@@ -82,149 +80,149 @@ export function Esqueleto({ filas = 6, texto = 'Cargando…' }: { filas?: number
   );
 }
 
-export function ErrorCaja({ error, reintentar }: { error: unknown; reintentar?: () => void }) {
-  const msg = error instanceof Error ? error.message : 'Ocurrió un error inesperado';
+export function ErrorBox({ error, retry }: { error: unknown; retry?: () => void }) {
+  const msg = error instanceof Error ? error.message : 'An unexpected error occurred';
   return (
-    <div className="aviso aviso--error" role="alert">
-      <strong>No se pudo cargar.</strong> {msg}
-      {reintentar && (
-        <button className="btn btn--texto" onClick={reintentar}>
-          Reintentar
+    <div className="notice notice--error" role="alert">
+      <strong>Could not load.</strong> {msg}
+      {retry && (
+        <button className="btn btn--text" onClick={retry}>
+          Retry
         </button>
       )}
     </div>
   );
 }
 
-export function Vacio({ children }: { children: ReactNode }) {
+export function Empty({ children }: { children: ReactNode }) {
   return (
-    <div className="vacio">
+    <div className="empty">
       <Inbox size={28} strokeWidth={1.5} aria-hidden />
       <div>{children}</div>
     </div>
   );
 }
 
-export function Paginacion({ total, pagina, porPagina }: { total: number; pagina: number; porPagina: number }) {
+export function Pagination({ total, page, perPage }: { total: number; page: number; perPage: number }) {
   const [sp, setSp] = useSearchParams();
-  const paginas = Math.max(1, Math.ceil(total / porPagina));
-  if (paginas <= 1) return null;
-  const ir = (p: number) => {
+  const pages = Math.max(1, Math.ceil(total / perPage));
+  if (pages <= 1) return null;
+  const go = (p: number) => {
     const n = new URLSearchParams(sp);
-    n.set('pagina', String(p));
+    n.set('page', String(p));
     setSp(n);
     window.scrollTo({ top: 0 });
   };
   return (
-    <nav className="paginacion" aria-label="Paginación">
-      <button className="btn" disabled={pagina <= 1} onClick={() => ir(pagina - 1)}>
-        <ChevronLeft size={16} aria-hidden /> Anterior
+    <nav className="pagination" aria-label="Pagination">
+      <button className="btn" disabled={page <= 1} onClick={() => go(page - 1)}>
+        <ChevronLeft size={16} aria-hidden /> Previous
       </button>
       <span>
-        {pagina} / {paginas}
+        {page} / {pages}
       </span>
-      <button className="btn" disabled={pagina >= paginas} onClick={() => ir(pagina + 1)}>
-        Siguiente <ChevronRight size={16} aria-hidden />
+      <button className="btn" disabled={page >= pages} onClick={() => go(page + 1)}>
+        Next <ChevronRight size={16} aria-hidden />
       </button>
     </nav>
   );
 }
 
-export function MetaResultados({ total, actualizado, desdeCache }: { total: number; actualizado: string; desdeCache: boolean }) {
+export function ResultsMeta({ total, updatedAt, fromCache }: { total: number; updatedAt: string; fromCache: boolean }) {
   return (
     <p className="meta" aria-live="polite">
-      <strong>{total.toLocaleString('es-CL')}</strong> resultado{total === 1 ? '' : 's'} · datos {hace(actualizado)}
-      {desdeCache && <span title="Respuesta servida desde la caché del servidor"> · caché</span>}
+      <strong>{total.toLocaleString('en-US')}</strong> result{total === 1 ? '' : 's'} · data from {ago(updatedAt)}
+      {fromCache && <span title="Response served from the server cache"> · cached</span>}
     </p>
   );
 }
 
-export function BotonFavorito(props: Omit<Favorito, 'agregado'>) {
-  const activo = useEsFavorito(props.tipo, props.codigo);
-  const etiqueta = activo ? 'Quitar de guardadas' : 'Guardar para seguirla';
+export function FavoriteButton(props: Omit<Favorite, 'addedAt'>) {
+  const active = useIsFavorite(props.type, props.code);
+  const label = active ? 'Remove from saved' : 'Save to follow it';
   return (
     <button
-      className={`favorito ${activo ? 'favorito--activo' : ''}`}
-      aria-pressed={activo}
-      aria-label={`${etiqueta}: ${props.codigo}`}
-      title={etiqueta}
-      onClick={() => favoritos.alternar(props)}
+      className={`favorite ${active ? 'favorite--active' : ''}`}
+      aria-pressed={active}
+      aria-label={`${label}: ${props.code}`}
+      title={label}
+      onClick={() => favorites.toggle(props)}
     >
-      <Star size={20} strokeWidth={1.75} fill={activo ? 'currentColor' : 'none'} aria-hidden />
+      <Star size={20} strokeWidth={1.75} fill={active ? 'currentColor' : 'none'} aria-hidden />
     </button>
   );
 }
 
-export function Dato({ etiqueta, children }: { etiqueta: string; children: ReactNode }) {
+export function Datum({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="dato">
-      <dt>{etiqueta}</dt>
+    <div className="datum">
+      <dt>{label}</dt>
       <dd>{children ?? '—'}</dd>
     </div>
   );
 }
 
-/** Cambia entre las dos formas de buscar empresas (proveedores por RUT / organismos compradores). */
-export function SelectorEmpresas() {
+/** Switches between the two ways of looking up companies (suppliers by RUT / buying organizations). */
+export function CompanySelector() {
   return (
-    <nav className="selector" aria-label="Tipo de empresa">
-      <NavLink to="/proveedores" className={({ isActive }) => (isActive ? 'activo' : '')}>
-        Proveedores
+    <nav className="selector" aria-label="Company type">
+      <NavLink to="/suppliers" className={({ isActive }) => (isActive ? 'active' : '')}>
+        Suppliers
       </NavLink>
-      <NavLink to="/compradores" className={({ isActive }) => (isActive ? 'activo' : '')}>
-        Organismos
+      <NavLink to="/buyers" className={({ isActive }) => (isActive ? 'active' : '')}>
+        Buyers
       </NavLink>
     </nav>
   );
 }
 
-/** Hook para leer/escribir filtros en la URL (así los enlaces se pueden compartir). */
-export function useFiltrosUrl<T extends Record<string, string>>(defaults: T) {
+/** Hook to read/write filters in the URL (so links can be shared). */
+export function useUrlFilters<T extends Record<string, string>>(defaults: T) {
   const [sp, setSp] = useSearchParams();
-  const valores = Object.fromEntries(Object.keys(defaults).map((k) => [k, sp.get(k) ?? defaults[k]])) as T;
-  const pagina = Math.max(1, Number(sp.get('pagina')) || 1);
-  const activos = Object.keys(defaults).filter((k) => k !== 'q' && valores[k] && valores[k] !== defaults[k]).length;
-  const aplicar = (nuevos: Partial<T>) => {
+  const values = Object.fromEntries(Object.keys(defaults).map((k) => [k, sp.get(k) ?? defaults[k]])) as T;
+  const page = Math.max(1, Number(sp.get('page')) || 1);
+  const active = Object.keys(defaults).filter((k) => k !== 'q' && values[k] && values[k] !== defaults[k]).length;
+  const apply = (updates: Partial<T>) => {
     const n = new URLSearchParams();
-    const todos = { ...valores, ...nuevos };
-    for (const [k, v] of Object.entries(todos)) if (v && v !== defaults[k]) n.set(k, v);
-    setSp(n); // al cambiar filtros vuelve a la página 1
+    const all = { ...values, ...updates };
+    for (const [k, v] of Object.entries(all)) if (v && v !== defaults[k]) n.set(k, v);
+    setSp(n); // changing filters goes back to page 1
   };
-  return { valores, pagina, aplicar, activos };
+  return { values, page, apply, active };
 }
 
-/** Borra los datos que la app guardó en el dispositivo. Pide confirmación en un segundo toque. */
-export function BorrarDatosLocales() {
-  const [fase, setFase] = useState<'inicio' | 'confirmar' | 'listo'>('inicio');
-  if (fase === 'listo') {
+/** Deletes the data the app stored on the device. Asks for confirmation on a second tap. */
+export function ClearLocalData() {
+  const [phase, setPhase] = useState<'start' | 'confirm' | 'done'>('start');
+  if (phase === 'done') {
     return (
-      <p className="confirmado" role="status">
-        <Check size={16} aria-hidden /> Datos de este dispositivo borrados.
+      <p className="confirmed" role="status">
+        <Check size={16} aria-hidden /> Data on this device deleted.
       </p>
     );
   }
-  if (fase === 'confirmar') {
+  if (phase === 'confirm') {
     return (
-      <div className="confirmar" role="group" aria-label="Confirmar borrado">
-        <span>Se borrarán tus guardadas y las consultas guardadas sin conexión.</span>
+      <div className="confirm" role="group" aria-label="Confirm deletion">
+        <span>Your saved items and the queries stored for offline use will be deleted.</span>
         <button
-          className="btn btn--peligro"
+          className="btn btn--danger"
           onClick={async () => {
-            await borrarDatosLocales();
-            setFase('listo');
+            await clearLocalData();
+            setPhase('done');
           }}
         >
-          Sí, borrar
+          Yes, delete
         </button>
-        <button className="btn btn--texto" onClick={() => setFase('inicio')}>
-          Cancelar
+        <button className="btn btn--text" onClick={() => setPhase('start')}>
+          Cancel
         </button>
       </div>
     );
   }
   return (
-    <button className="btn" onClick={() => setFase('confirmar')}>
-      <Trash2 size={16} aria-hidden /> Borrar datos de este dispositivo
+    <button className="btn" onClick={() => setPhase('confirm')}>
+      <Trash2 size={16} aria-hidden /> Delete data on this device
     </button>
   );
 }

@@ -2,7 +2,7 @@
   "name": "mercado-publico-kit",
   "version": "1.0.0",
   "private": true,
-  "description": "Kit completo para trabajar con la API de Mercado Público (ChileCompra): SDK, backend seguro y app web/móvil.",
+  "description": "Complete kit to work with the Mercado Público (ChileCompra) API: SDK, secure backend and web/mobile app.",
   "workspaces": [
     "packages/*",
     "apps/*"

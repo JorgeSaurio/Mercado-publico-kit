@@ -1,311 +1,300 @@
 import { MP_BASE_URL, MP_DAILY_LIMIT } from './constants.js';
-import type { EstadoLicitacion, EstadoOrdenCompra } from './constants.js';
-import { CuotaAgotadaError, MercadoPublicoError, ServicioNoDisponibleError, esErrorTransitorio } from './errors.js';
-import type {
-  Empresa,
-  FiltrosListado,
-  Licitacion,
-  OrdenCompra,
-  RespuestaEmpresas,
-  RespuestaListado,
-} from './types.js';
-import { esperar, formatearFechaMP, formatearRut, hoyEnChile, validarRut } from './utils.js';
+import type { PurchaseOrderStatus, TenderStatus } from './constants.js';
+import { MercadoPublicoError, QuotaExceededError, ServiceUnavailableError, isTransientError } from './errors.js';
+import type { CompaniesResponse, Company, ListFilters, ListResponse, PurchaseOrder, Tender } from './types.js';
+import { formatMpDate, formatRut, isValidRut, sleep, todayInChile } from './utils.js';
 
-export interface OpcionesCliente {
-  /** Ticket personal entregado por ChileCompra. Mantenlo siempre en el servidor. */
+export interface ClientOptions {
+  /** Personal ticket issued by ChileCompra. Always keep it on the server. */
   ticket: string;
   baseUrl?: string;
-  /** Pausa mínima entre peticiones consecutivas (ms). Por defecto 250. */
-  intervaloMinimoMs?: number;
-  /** Tiempo máximo por petición (ms). Por defecto 30 s (las listas grandes tardan). */
+  /** Minimum pause between consecutive requests (ms). Default 250. */
+  minIntervalMs?: number;
+  /** Maximum time per request (ms). Default 30 s (large lists are slow). */
   timeoutMs?: number;
-  /** Reintentos ante errores transitorios. Por defecto 3. */
-  reintentos?: number;
-  /** Límite diario de peticiones que el cliente se permite hacer. Por defecto 10.000. */
-  limiteDiario?: number;
-  /** Implementación de fetch (útil para tests o entornos sin fetch global). */
+  /** Retries on transient errors. Default 3. */
+  retries?: number;
+  /** Daily request limit the client allows itself. Default 10,000. */
+  dailyLimit?: number;
+  /** fetch implementation (useful for tests or environments without a global fetch). */
   fetch?: typeof fetch;
-  /** Se llama después de cada petición real a la API (para métricas/logs). */
-  onPeticion?: (info: { url: string; ms: number; ok: boolean; intento: number }) => void;
+  /** Called after every real API request (for metrics/logs). */
+  onRequest?: (info: { url: string; ms: number; ok: boolean; attempt: number }) => void;
   /**
-   * Contador de cuota compartido (p. ej. Redis) para que varias instancias que usan el mismo
-   * ticket no superen juntas el límite diario. Si falla, el cliente sigue con su contador local.
+   * Shared quota counter (e.g. Redis) so several instances using the same ticket do not
+   * exceed the daily limit together. If it fails, the client keeps its local counter.
    */
-  almacenCuota?: AlmacenCuota;
-  /** Máximo de peticiones esperando en la cola; las siguientes fallan al instante (503). Por defecto 50. */
-  maxCola?: number;
+  quotaStore?: QuotaStore;
+  /** Maximum requests waiting in the queue; further ones fail immediately (503). Default 50. */
+  maxQueue?: number;
   /**
-   * Circuit breaker: tras `fallos` caídas seguidas de la API (red, timeout, 5xx), deja de llamarla
-   * durante `pausaMs` y responde 503 sin gastar cuota. Luego deja pasar UNA petición de prueba: si
-   * falla, reabre con el doble de pausa (hasta `pausaMaxMs`). Por defecto 5 fallos, 30 s y 10 min.
+   * Circuit breaker: after `failures` consecutive API outages (network, timeout, 5xx), stops calling
+   * it for `pauseMs` and answers 503 without spending quota. Then lets ONE probe request through: if
+   * it fails, reopens with twice the pause (up to `maxPauseMs`). Defaults: 5 failures, 30 s and 10 min.
    */
-  circuito?: { fallos?: number; pausaMs?: number; pausaMaxMs?: number };
+  circuit?: { failures?: number; pauseMs?: number; maxPauseMs?: number };
 }
 
-/** Contador diario compartido entre procesos. `dia` es 'YYYY-MM-DD' en hora de Chile. */
-export interface AlmacenCuota {
-  /** Suma una petición al día y devuelve el total usado (incluida esta). */
-  incrementar(dia: string): Promise<number>;
-  /** Total usado en el día. */
-  leer(dia: string): Promise<number>;
+/** Daily counter shared between processes. `day` is 'YYYY-MM-DD' in Chile time. */
+export interface QuotaStore {
+  /** Adds one request to the day and returns the total used (including this one). */
+  increment(day: string): Promise<number>;
+  /** Total used in the day. */
+  read(day: string): Promise<number>;
 }
 
-export interface EstadoCuota {
-  dia: string;
-  usadas: number;
-  limite: number;
-  restantes: number;
+export interface QuotaStatus {
+  day: string;
+  used: number;
+  limit: number;
+  remaining: number;
 }
 
 /**
- * Cliente para la API de Mercado Público.
+ * Client for the Mercado Público API.
  *
- * - Serializa todas las peticiones (la API rechaza peticiones simultáneas del mismo ticket).
- * - Respeta un intervalo mínimo entre llamadas.
- * - Reintenta con backoff exponencial los errores transitorios.
- * - Lleva la cuenta de la cuota diaria (se reinicia con el día en Chile).
+ * - Serializes every request (the API rejects simultaneous requests from the same ticket).
+ * - Honors a minimum interval between calls.
+ * - Retries transient errors with exponential backoff.
+ * - Tracks the daily quota (resets with the day in Chile).
  */
 export class MercadoPublicoClient {
   private readonly ticket: string;
   private readonly baseUrl: string;
-  private readonly intervaloMinimoMs: number;
+  private readonly minIntervalMs: number;
   private readonly timeoutMs: number;
-  private readonly reintentos: number;
-  private readonly limiteDiario: number;
+  private readonly retries: number;
+  private readonly dailyLimit: number;
   private readonly fetchImpl: typeof fetch;
-  private readonly onPeticion?: OpcionesCliente['onPeticion'];
-  private readonly almacenCuota?: AlmacenCuota;
+  private readonly onRequest?: ClientOptions['onRequest'];
+  private readonly quotaStore?: QuotaStore;
 
-  private readonly maxCola: number;
-  private readonly umbralCircuito: number;
-  private readonly pausaCircuitoMs: number;
-  private readonly pausaMaxCircuitoMs: number;
-  private aperturasSeguidas = 0;
+  private readonly maxQueue: number;
+  private readonly circuitThreshold: number;
+  private readonly circuitPauseMs: number;
+  private readonly circuitMaxPauseMs: number;
+  private consecutiveOpenings = 0;
 
-  private cola: Promise<unknown> = Promise.resolve();
-  private pendientes = 0;
-  private fallosSeguidos = 0;
-  private circuitoHasta = 0;
-  private ultimaPeticion = 0;
-  private cuota = { dia: hoyEnChile(), usadas: 0 };
+  private queue: Promise<unknown> = Promise.resolve();
+  private pending = 0;
+  private consecutiveFailures = 0;
+  private circuitOpenUntil = 0;
+  private lastRequest = 0;
+  private quota = { day: todayInChile(), used: 0 };
 
-  constructor(opciones: OpcionesCliente) {
-    if (!opciones.ticket) {
-      throw new Error('Falta el ticket de Mercado Público (solicítalo en https://www.chilecompra.cl/api/).');
+  constructor(options: ClientOptions) {
+    if (!options.ticket) {
+      throw new Error('Missing Mercado Público ticket (request one at https://www.chilecompra.cl/api/).');
     }
-    this.ticket = opciones.ticket;
-    this.baseUrl = (opciones.baseUrl ?? MP_BASE_URL).replace(/\/$/, '');
-    this.intervaloMinimoMs = opciones.intervaloMinimoMs ?? 250;
-    this.timeoutMs = opciones.timeoutMs ?? 30_000;
-    this.reintentos = opciones.reintentos ?? 3;
-    this.limiteDiario = opciones.limiteDiario ?? MP_DAILY_LIMIT;
-    this.fetchImpl = opciones.fetch ?? globalThis.fetch.bind(globalThis);
-    this.onPeticion = opciones.onPeticion;
-    this.almacenCuota = opciones.almacenCuota;
-    this.maxCola = opciones.maxCola ?? 50;
-    this.umbralCircuito = opciones.circuito?.fallos ?? 5;
-    this.pausaCircuitoMs = opciones.circuito?.pausaMs ?? 30_000;
-    this.pausaMaxCircuitoMs = Math.max(this.pausaCircuitoMs, opciones.circuito?.pausaMaxMs ?? 10 * 60_000);
+    this.ticket = options.ticket;
+    this.baseUrl = (options.baseUrl ?? MP_BASE_URL).replace(/\/$/, '');
+    this.minIntervalMs = options.minIntervalMs ?? 250;
+    this.timeoutMs = options.timeoutMs ?? 30_000;
+    this.retries = options.retries ?? 3;
+    this.dailyLimit = options.dailyLimit ?? MP_DAILY_LIMIT;
+    this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.onRequest = options.onRequest;
+    this.quotaStore = options.quotaStore;
+    this.maxQueue = options.maxQueue ?? 50;
+    this.circuitThreshold = options.circuit?.failures ?? 5;
+    this.circuitPauseMs = options.circuit?.pauseMs ?? 30_000;
+    this.circuitMaxPauseMs = Math.max(this.circuitPauseMs, options.circuit?.maxPauseMs ?? 10 * 60_000);
   }
 
-  // ─── Licitaciones ────────────────────────────────────────────────
+  // ─── Tenders ─────────────────────────────────────────────────────
 
-  /** Detalle completo de una licitación por su código (p. ej. '1509-5-L114'). Devuelve null si no existe. */
-  async obtenerLicitacion(codigo: string): Promise<Licitacion | null> {
-    const r = await this.get<RespuestaListado<Licitacion>>('licitaciones.json', { codigo });
+  /** Full detail of a tender by its code (e.g. '1509-5-L114'). Returns null if it does not exist. */
+  async getTender(code: string): Promise<Tender | null> {
+    const r = await this.get<ListResponse<Tender>>('licitaciones.json', { codigo: code });
     return r.Listado?.[0] ?? null;
   }
 
-  /** Lista de licitaciones (información básica) según fecha, estado, organismo o proveedor. */
-  async listarLicitaciones(filtros: FiltrosListado<EstadoLicitacion> = {}): Promise<RespuestaListado<Licitacion>> {
-    return this.get('licitaciones.json', this.paramsListado(filtros));
+  /** List of tenders (basic information) by date, status, buyer or supplier. */
+  async listTenders(filters: ListFilters<TenderStatus> = {}): Promise<ListResponse<Tender>> {
+    return this.get('licitaciones.json', this.listParams(filters));
   }
 
-  /** Todas las licitaciones publicadas a la fecha (respuesta grande: conviene cachearla). */
-  async licitacionesActivas(): Promise<RespuestaListado<Licitacion>> {
+  /** Every tender published as of today (large response: worth caching). */
+  async activeTenders(): Promise<ListResponse<Tender>> {
     return this.get('licitaciones.json', { estado: 'activas' });
   }
 
-  // ─── Órdenes de compra ───────────────────────────────────────────
+  // ─── Purchase orders ─────────────────────────────────────────────
 
-  /** Detalle completo de una orden de compra por su código (p. ej. '2097-241-SE14'). */
-  async obtenerOrdenCompra(codigo: string): Promise<OrdenCompra | null> {
-    const r = await this.get<RespuestaListado<OrdenCompra>>('ordenesdecompra.json', { codigo });
+  /** Full detail of a purchase order by its code (e.g. '2097-241-SE14'). */
+  async getPurchaseOrder(code: string): Promise<PurchaseOrder | null> {
+    const r = await this.get<ListResponse<PurchaseOrder>>('ordenesdecompra.json', { codigo: code });
     return r.Listado?.[0] ?? null;
   }
 
-  /** Lista de órdenes de compra. Sin fecha ni estado, consulta todas las del día actual. */
-  async listarOrdenesCompra(
-    filtros: FiltrosListado<EstadoOrdenCompra> = {},
-  ): Promise<RespuestaListado<OrdenCompra>> {
-    const params = this.paramsListado(filtros);
+  /** List of purchase orders. Without date or status, queries every order of the current day. */
+  async listPurchaseOrders(filters: ListFilters<PurchaseOrderStatus> = {}): Promise<ListResponse<PurchaseOrder>> {
+    const params = this.listParams(filters);
     if (!params.estado && !params.fecha) params.estado = 'todos';
     return this.get('ordenesdecompra.json', params);
   }
 
-  // ─── Empresas ────────────────────────────────────────────────────
+  // ─── Companies ───────────────────────────────────────────────────
 
   /**
-   * Busca el código de proveedor a partir del RUT (acepta cualquier formato;
-   * se envía con puntos y guion como exige la API). Devuelve null si no está registrado.
+   * Looks up the supplier code from a RUT (any format is accepted; it is sent with dots
+   * and a dash as the API requires). Returns null if it is not registered.
    */
-  async buscarProveedor(rut: string): Promise<Empresa | null> {
-    // Sin el RUT en el mensaje: puede ser de una persona natural y los mensajes llegan a los logs
-    if (!validarRut(rut)) throw new MercadoPublicoError('RUT inválido', { status: 400 });
-    const r = await this.get<RespuestaEmpresas>('Empresas/BuscarProveedor', {
-      rutempresaproveedor: formatearRut(rut).toLowerCase(),
+  async findSupplier(rut: string): Promise<Company | null> {
+    // The RUT is left out of the message: it may belong to a natural person and messages reach the logs
+    if (!isValidRut(rut)) throw new MercadoPublicoError('Invalid RUT', { status: 400 });
+    const r = await this.get<CompaniesResponse>('Empresas/BuscarProveedor', {
+      rutempresaproveedor: formatRut(rut).toLowerCase(),
     });
     return r.listaEmpresas?.[0] ?? null;
   }
 
-  /** Lista completa de organismos compradores (respuesta grande y estable: cachéala por horas). */
-  async buscarCompradores(): Promise<Empresa[]> {
-    const r = await this.get<RespuestaEmpresas>('Empresas/BuscarComprador', {});
+  /** Full list of buying organizations (large and stable response: cache it for hours). */
+  async listBuyers(): Promise<Company[]> {
+    const r = await this.get<CompaniesResponse>('Empresas/BuscarComprador', {});
     return r.listaEmpresas ?? [];
   }
 
-  // ─── Cuota ───────────────────────────────────────────────────────
+  // ─── Quota ───────────────────────────────────────────────────────
 
-  estadoCuota(): EstadoCuota {
-    this.renovarCuotaSiCambioDia();
+  quotaStatus(): QuotaStatus {
+    this.resetQuotaOnNewDay();
     return {
-      dia: this.cuota.dia,
-      usadas: this.cuota.usadas,
-      limite: this.limiteDiario,
-      restantes: Math.max(0, this.limiteDiario - this.cuota.usadas),
+      day: this.quota.day,
+      used: this.quota.used,
+      limit: this.dailyLimit,
+      remaining: Math.max(0, this.dailyLimit - this.quota.used),
     };
   }
 
-  /** Actualiza el contador local con el compartido (si hay `almacenCuota`) y devuelve el estado. */
-  async sincronizarCuota(): Promise<EstadoCuota> {
-    this.renovarCuotaSiCambioDia();
-    if (this.almacenCuota) {
-      const dia = this.cuota.dia;
+  /** Updates the local counter from the shared one (if there is a `quotaStore`) and returns the status. */
+  async syncQuota(): Promise<QuotaStatus> {
+    this.resetQuotaOnNewDay();
+    if (this.quotaStore) {
+      const day = this.quota.day;
       try {
-        const usadas = await this.almacenCuota.leer(dia);
-        if (this.cuota.dia === dia) this.cuota.usadas = Math.max(this.cuota.usadas, usadas);
+        const used = await this.quotaStore.read(day);
+        if (this.quota.day === day) this.quota.used = Math.max(this.quota.used, used);
       } catch {
-        // sin almacén disponible se informa el contador local
+        // with no store available the local counter is reported
       }
     }
-    return this.estadoCuota();
+    return this.quotaStatus();
   }
 
-  /** Reserva una petición de la cuota diaria; lanza CuotaAgotadaError si no queda. */
-  private async reservarCuota() {
-    this.renovarCuotaSiCambioDia();
-    if (this.cuota.usadas >= this.limiteDiario) throw new CuotaAgotadaError(this.limiteDiario);
-    if (this.almacenCuota) {
-      const dia = this.cuota.dia;
+  /** Reserves one request from the daily quota; throws QuotaExceededError if none is left. */
+  private async reserveQuota() {
+    this.resetQuotaOnNewDay();
+    if (this.quota.used >= this.dailyLimit) throw new QuotaExceededError(this.dailyLimit);
+    if (this.quotaStore) {
+      const day = this.quota.day;
       let total: number | undefined;
       try {
-        total = await this.almacenCuota.incrementar(dia);
+        total = await this.quotaStore.increment(day);
       } catch {
-        // almacén caído: se sigue con el contador local para no detener el servicio
+        // store down: keep going with the local counter so the service does not stop
       }
       if (total !== undefined) {
-        // El contador local nunca retrocede: si el almacén pierde la clave (expulsión, reinicio),
-        // lo ya gastado por esta instancia sigue contando.
-        const usadas = Math.max(this.cuota.dia === dia ? this.cuota.usadas + 1 : 1, total);
-        if (this.cuota.dia === dia) this.cuota.usadas = usadas;
-        if (usadas > this.limiteDiario) throw new CuotaAgotadaError(this.limiteDiario);
+        // The local counter never goes back: if the store loses the key (eviction, restart),
+        // what this instance already spent still counts.
+        const used = Math.max(this.quota.day === day ? this.quota.used + 1 : 1, total);
+        if (this.quota.day === day) this.quota.used = used;
+        if (used > this.dailyLimit) throw new QuotaExceededError(this.dailyLimit);
         return;
       }
     }
-    this.cuota.usadas++;
+    this.quota.used++;
   }
 
-  // ─── Núcleo HTTP ─────────────────────────────────────────────────
+  // ─── HTTP core ───────────────────────────────────────────────────
 
-  private paramsListado(f: FiltrosListado<string>): Record<string, string> {
+  private listParams(f: ListFilters<string>): Record<string, string> {
     const p: Record<string, string> = {};
-    if (f.fecha) p.fecha = formatearFechaMP(f.fecha);
-    if (f.estado) p.estado = f.estado;
-    if (f.codigoOrganismo != null && f.codigoOrganismo !== '') p.CodigoOrganismo = String(f.codigoOrganismo);
-    if (f.codigoProveedor != null && f.codigoProveedor !== '') p.CodigoProveedor = String(f.codigoProveedor);
+    if (f.date) p.fecha = formatMpDate(f.date);
+    if (f.status) p.estado = f.status;
+    if (f.buyerCode != null && f.buyerCode !== '') p.CodigoOrganismo = String(f.buyerCode);
+    if (f.supplierCode != null && f.supplierCode !== '') p.CodigoProveedor = String(f.supplierCode);
     if ((p.CodigoOrganismo || p.CodigoProveedor) && !p.fecha) {
-      // La API exige fecha al filtrar por organismo/proveedor
-      p.fecha = formatearFechaMP(hoyEnChile());
+      // The API requires a date when filtering by buyer/supplier
+      p.fecha = formatMpDate(todayInChile());
     }
     return p;
   }
 
-  private renovarCuotaSiCambioDia() {
-    const hoy = hoyEnChile();
-    if (hoy !== this.cuota.dia) this.cuota = { dia: hoy, usadas: 0 };
+  private resetQuotaOnNewDay() {
+    const today = todayInChile();
+    if (today !== this.quota.day) this.quota = { day: today, used: 0 };
   }
 
-  /** Encola la petición para que nunca haya dos en vuelo al mismo tiempo. */
-  private get<T>(ruta: string, params: Record<string, string>): Promise<T> {
-    // Tope de cola: con la API lenta, cada petición puede ocupar minutos; sin tope la cola crece
-    // sin límite y sigue gastando cuota aunque los usuarios ya se hayan ido.
-    if (this.pendientes >= this.maxCola) {
+  /** Queues the request so there are never two in flight at the same time. */
+  private get<T>(path: string, params: Record<string, string>): Promise<T> {
+    // Queue cap: with a slow API each request can take minutes; without a cap the queue grows
+    // without bound and keeps spending quota even after the users have left.
+    if (this.pending >= this.maxQueue) {
       return Promise.reject(
-        new ServicioNoDisponibleError('Hay demasiadas consultas en espera a Mercado Público. Intenta en unos segundos.'),
+        new ServiceUnavailableError('Too many requests to Mercado Público are waiting. Try again in a few seconds.'),
       );
     }
-    this.pendientes++;
-    const tarea = this.cola
-      .then(() => this.ejecutarConReintentos<T>(ruta, params))
-      .finally(() => this.pendientes--);
-    // La cola sigue aunque esta tarea falle
-    this.cola = tarea.catch(() => undefined);
-    return tarea;
+    this.pending++;
+    const task = this.queue.then(() => this.runWithRetries<T>(path, params)).finally(() => this.pending--);
+    // The queue keeps going even if this task fails
+    this.queue = task.catch(() => undefined);
+    return task;
   }
 
-  /** Falla de la API en sí (red, timeout, 5xx), no de la consulta: es lo que cuenta para el circuito. */
-  private static esCaida(e: unknown) {
-    return e instanceof MercadoPublicoError && e.reintentable && (e.status === undefined || e.status >= 500);
+  /** An outage of the API itself (network, timeout, 5xx), not of the query: this is what counts for the circuit. */
+  private static isOutage(e: unknown) {
+    return e instanceof MercadoPublicoError && e.retryable && (e.status === undefined || e.status >= 500);
   }
 
-  private circuitoAbierto() {
-    return Date.now() < this.circuitoHasta;
+  private circuitOpen() {
+    return Date.now() < this.circuitOpenUntil;
   }
 
-  private async ejecutarConReintentos<T>(ruta: string, params: Record<string, string>): Promise<T> {
-    let ultimoError: unknown;
-    for (let intento = 0; intento <= this.reintentos; intento++) {
-      // Circuito abierto: la API viene fallando; no se llama (ni se gasta cuota) durante la pausa
-      if (this.circuitoAbierto()) {
-        throw new ServicioNoDisponibleError('Mercado Público no está respondiendo. Intenta nuevamente en unos minutos.', ultimoError);
+  private async runWithRetries<T>(path: string, params: Record<string, string>): Promise<T> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= this.retries; attempt++) {
+      // Open circuit: the API keeps failing; it is not called (nor is quota spent) during the pause
+      if (this.circuitOpen()) {
+        throw new ServiceUnavailableError('Mercado Público is not responding. Try again in a few minutes.', lastError);
       }
       try {
-        const r = await this.ejecutar<T>(ruta, params, intento);
-        this.fallosSeguidos = 0;
-        this.aperturasSeguidas = 0;
+        const r = await this.run<T>(path, params, attempt);
+        this.consecutiveFailures = 0;
+        this.consecutiveOpenings = 0;
         return r;
       } catch (e) {
-        ultimoError = e;
-        if (MercadoPublicoClient.esCaida(e) && ++this.fallosSeguidos >= this.umbralCircuito) {
-          // Pausa exponencial con tope: 30 s, 60 s, 120 s… hasta pausaMaxCircuitoMs
-          this.aperturasSeguidas++;
-          const pausa = Math.min(this.pausaCircuitoMs * 2 ** (this.aperturasSeguidas - 1), this.pausaMaxCircuitoMs);
-          this.circuitoHasta = Date.now() + pausa;
-          // Medio-abierto: tras la pausa basta UNA caída más para reabrir (una sola petición de
-          // prueba por apertura, no `umbral` peticiones). Un éxito cierra el circuito del todo.
-          this.fallosSeguidos = this.umbralCircuito - 1;
+        lastError = e;
+        if (MercadoPublicoClient.isOutage(e) && ++this.consecutiveFailures >= this.circuitThreshold) {
+          // Exponential pause with a cap: 30 s, 60 s, 120 s… up to circuitMaxPauseMs
+          this.consecutiveOpenings++;
+          const pause = Math.min(this.circuitPauseMs * 2 ** (this.consecutiveOpenings - 1), this.circuitMaxPauseMs);
+          this.circuitOpenUntil = Date.now() + pause;
+          // Half-open: after the pause ONE more outage is enough to reopen (a single probe request
+          // per opening, not `threshold` requests). A success closes the circuit completely.
+          this.consecutiveFailures = this.circuitThreshold - 1;
         }
-        const reintentable = e instanceof MercadoPublicoError && e.reintentable;
-        if (!reintentable || intento === this.reintentos) throw e;
-        // backoff exponencial con jitter: ~0.5s, 1s, 2s…
-        await esperar(500 * 2 ** intento + Math.random() * 250);
+        const retryable = e instanceof MercadoPublicoError && e.retryable;
+        if (!retryable || attempt === this.retries) throw e;
+        // exponential backoff with jitter: ~0.5s, 1s, 2s…
+        await sleep(500 * 2 ** attempt + Math.random() * 250);
       }
     }
-    throw ultimoError;
+    throw lastError;
   }
 
-  private async ejecutar<T>(ruta: string, params: Record<string, string>, intento: number): Promise<T> {
-    this.renovarCuotaSiCambioDia();
-    if (this.cuota.usadas >= this.limiteDiario) throw new CuotaAgotadaError(this.limiteDiario);
+  private async run<T>(path: string, params: Record<string, string>, attempt: number): Promise<T> {
+    this.resetQuotaOnNewDay();
+    if (this.quota.used >= this.dailyLimit) throw new QuotaExceededError(this.dailyLimit);
 
-    const espera = this.ultimaPeticion + this.intervaloMinimoMs - Date.now();
-    if (espera > 0) await esperar(espera);
-    await this.reservarCuota();
+    const wait = this.lastRequest + this.minIntervalMs - Date.now();
+    if (wait > 0) await sleep(wait);
+    await this.reserveQuota();
 
-    const url = new URL(`${this.baseUrl}/${ruta}`);
+    const url = new URL(`${this.baseUrl}/${path}`);
     for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
     url.searchParams.set('ticket', this.ticket);
-    const urlLog = url.toString().replace(/([?&]ticket=)[^&]*/i, '$1***');
+    const logUrl = url.toString().replace(/([?&]ticket=)[^&]*/i, '$1***');
 
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
@@ -317,49 +306,49 @@ export class MercadoPublicoClient {
       try {
         res = await this.fetchImpl(url, { signal: ctrl.signal, headers: { Accept: 'application/json' } });
       } catch (e) {
-        const abortado = (e as Error)?.name === 'AbortError';
+        const aborted = (e as Error)?.name === 'AbortError';
         throw new MercadoPublicoError(
-          abortado ? `Tiempo de espera agotado (${this.timeoutMs} ms)` : 'No se pudo conectar con la API de Mercado Público',
-          { reintentable: true, cause: e },
+          aborted ? `Request timed out (${this.timeoutMs} ms)` : 'Could not connect to the Mercado Público API',
+          { retryable: true, cause: e },
         );
       }
 
-      const texto = await res.text();
-      let cuerpo: any;
+      const text = await res.text();
+      let body: any;
       try {
-        cuerpo = texto ? JSON.parse(texto) : {};
+        body = text ? JSON.parse(text) : {};
       } catch {
-        throw new MercadoPublicoError(`Respuesta no válida de la API (HTTP ${res.status})`, {
+        throw new MercadoPublicoError(`Invalid response from the API (HTTP ${res.status})`, {
           status: res.status,
-          reintentable: res.status >= 500,
+          retryable: res.status >= 500,
         });
       }
 
-      // La API informa errores como { Codigo, Mensaje }, a veces con HTTP 200 y otras con 4xx/5xx
-      if (cuerpo && typeof cuerpo === 'object' && 'Mensaje' in cuerpo && !('Listado' in cuerpo) && !('listaEmpresas' in cuerpo)) {
-        const codigo = Number(cuerpo.Codigo) || undefined;
-        // La API a veces repite el ticket en el mensaje: se oculta para que no llegue a logs ni a quien capture el error
-        const mensaje = String(cuerpo.Mensaje).replaceAll(this.ticket, '***');
-        throw new MercadoPublicoError(mensaje, {
-          codigo,
+      // The API reports errors as { Codigo, Mensaje }, sometimes with HTTP 200 and others with 4xx/5xx
+      if (body && typeof body === 'object' && 'Mensaje' in body && !('Listado' in body) && !('listaEmpresas' in body)) {
+        const code = Number(body.Codigo) || undefined;
+        // The API sometimes repeats the ticket in the message: it is hidden so it never reaches logs or whoever catches the error
+        const message = String(body.Mensaje).replaceAll(this.ticket, '***');
+        throw new MercadoPublicoError(message, {
+          code,
           status: res.ok ? 502 : res.status,
-          reintentable: esErrorTransitorio(codigo, mensaje) || res.status >= 500,
+          retryable: isTransientError(code, message) || res.status >= 500,
         });
       }
 
       if (!res.ok) {
-        throw new MercadoPublicoError(`Error HTTP ${res.status} de la API de Mercado Público`, {
+        throw new MercadoPublicoError(`HTTP ${res.status} error from the Mercado Público API`, {
           status: res.status,
-          reintentable: res.status >= 500 || res.status === 429,
+          retryable: res.status >= 500 || res.status === 429,
         });
       }
 
       ok = true;
-      return cuerpo as T;
+      return body as T;
     } finally {
       clearTimeout(timer);
-      this.ultimaPeticion = Date.now();
-      this.onPeticion?.({ url: urlLog, ms: Date.now() - t0, ok, intento });
+      this.lastRequest = Date.now();
+      this.onRequest?.({ url: logUrl, ms: Date.now() - t0, ok, attempt });
     }
   }
 }

@@ -1,52 +1,53 @@
-/** Error devuelto por la API de Mercado Público o por la capa HTTP. */
+/** Error returned by the Mercado Público API or by the HTTP layer. */
 export class MercadoPublicoError extends Error {
-  /** Código interno de la API (p. ej. 203 ticket inválido, 10500 peticiones simultáneas) o estado HTTP. */
-  readonly codigo: number | undefined;
+  /** Internal API code (e.g. 203 invalid ticket, 10500 simultaneous requests) or HTTP status. */
+  readonly code: number | undefined;
   readonly status: number | undefined;
-  /** Indica si tiene sentido reintentar la petición. */
-  readonly reintentable: boolean;
+  /** Whether retrying the request makes sense. */
+  readonly retryable: boolean;
 
   constructor(
-    mensaje: string,
-    opts: { codigo?: number; status?: number; reintentable?: boolean; cause?: unknown } = {},
+    message: string,
+    opts: { code?: number; status?: number; retryable?: boolean; cause?: unknown } = {},
   ) {
-    super(mensaje, { cause: opts.cause });
+    super(message, { cause: opts.cause });
     this.name = 'MercadoPublicoError';
-    this.codigo = opts.codigo;
+    this.code = opts.code;
     this.status = opts.status;
-    this.reintentable = opts.reintentable ?? false;
+    this.retryable = opts.retryable ?? false;
   }
 }
 
-/** Se lanza cuando se alcanza el límite diario configurado, antes de llamar a la API. */
-export class CuotaAgotadaError extends MercadoPublicoError {
-  constructor(limite: number) {
-    super(`Se alcanzó el límite diario de ${limite} peticiones a la API de Mercado Público.`, {
+/** Thrown when the configured daily limit is reached, before calling the API. */
+export class QuotaExceededError extends MercadoPublicoError {
+  constructor(limit: number) {
+    super(`The daily limit of ${limit} requests to the Mercado Público API was reached.`, {
       status: 429,
     });
-    this.name = 'CuotaAgotadaError';
+    this.name = 'QuotaExceededError';
   }
 }
 
 /**
- * El cliente rechazó la petición SIN llamar a la API (circuito abierto o cola llena):
- * no gastó cuota. Status 503.
+ * The client rejected the request WITHOUT calling the API (open circuit or full queue):
+ * no quota was spent. Status 503.
  */
-export class ServicioNoDisponibleError extends MercadoPublicoError {
-  constructor(mensaje: string, cause?: unknown) {
-    super(mensaje, { status: 503, cause });
-    this.name = 'ServicioNoDisponibleError';
+export class ServiceUnavailableError extends MercadoPublicoError {
+  constructor(message: string, cause?: unknown) {
+    super(message, { status: 503, cause });
+    this.name = 'ServiceUnavailableError';
   }
 }
 
 /**
- * Detecta si un mensaje de la API indica un problema transitorio.
- * La API no documenta códigos de error, así que se combina código y texto.
+ * Detects whether an API message indicates a transient problem.
+ * The API does not document error codes, so code and text are combined.
+ * The API answers in Spanish: the substrings below match its messages.
  */
-export function esErrorTransitorio(codigo: number | undefined, mensaje: string): boolean {
-  const m = mensaje.toLowerCase();
+export function isTransientError(code: number | undefined, message: string): boolean {
+  const m = message.toLowerCase();
   return (
-    codigo === 10500 ||
+    code === 10500 ||
     m.includes('simult') ||
     m.includes('intente nuevamente') ||
     m.includes('timeout') ||

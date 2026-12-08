@@ -1,7 +1,7 @@
 {
   "name": "@mp/sdk",
   "version": "1.0.0",
-  "description": "Cliente TypeScript para la API pública de Mercado Público (ChileCompra)",
+  "description": "TypeScript client for the Mercado Público (ChileCompra) public API",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

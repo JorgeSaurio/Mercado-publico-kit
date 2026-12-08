@@ -1,103 +1,107 @@
-import { ESTADOS_LICITACION, ESTADOS_OC } from '@mp/sdk';
+import { PURCHASE_ORDER_STATUSES, TENDER_STATUSES } from '@mp/sdk';
 
-const paginacion = [
-  { name: 'q', in: 'query', schema: { type: 'string' }, description: 'Texto a buscar en código o nombre (sin distinguir tildes)' },
-  { name: 'pagina', in: 'query', schema: { type: 'integer', default: 1, minimum: 1 } },
-  { name: 'porPagina', in: 'query', schema: { type: 'integer', default: 25, minimum: 1, maximum: 200 } },
+const pagination = [
+  { name: 'q', in: 'query', schema: { type: 'string' }, description: 'Text to search in code or name (accent-insensitive)' },
+  { name: 'page', in: 'query', schema: { type: 'integer', default: 1, minimum: 1 } },
+  { name: 'perPage', in: 'query', schema: { type: 'integer', default: 25, minimum: 1, maximum: 200 } },
 ];
-const filtrosComunes = [
-  { name: 'fecha', in: 'query', schema: { type: 'string', format: 'date' }, description: 'Día a consultar (YYYY-MM-DD). Por defecto, hoy.' },
-  { name: 'organismo', in: 'query', schema: { type: 'string' }, description: 'Código del organismo comprador' },
-  { name: 'proveedor', in: 'query', schema: { type: 'string' }, description: 'Código del proveedor (ver /proveedores/{rut})' },
+const commonFilters = [
+  { name: 'date', in: 'query', schema: { type: 'string', format: 'date' }, description: 'Day to query (YYYY-MM-DD). Default: today.' },
+  { name: 'buyer', in: 'query', schema: { type: 'string' }, description: 'Buying organization code' },
+  { name: 'supplier', in: 'query', schema: { type: 'string' }, description: 'Supplier code (see /suppliers/{rut})' },
 ];
-const errores = {
-  '400': { description: 'Parámetros inválidos' },
-  '429': { description: 'Límite de peticiones o cuota diaria agotada' },
-  '502': { description: 'Error de la API de Mercado Público' },
+const errors = {
+  '400': { description: 'Invalid parameters' },
+  '429': { description: 'Request limit or daily quota exhausted' },
+  '502': { description: 'Mercado Público API error' },
 };
-const pagina = (item: string) => ({
+const page = (item: string) => ({
   type: 'object',
   properties: {
     total: { type: 'integer' },
-    pagina: { type: 'integer' },
-    porPagina: { type: 'integer' },
+    page: { type: 'integer' },
+    perPage: { type: 'integer' },
     items: { type: 'array', items: { $ref: `#/components/schemas/${item}` } },
     meta: { $ref: '#/components/schemas/Meta' },
   },
 });
 
-/** Especificación OpenAPI 3.1 del backend (ábrela en https://editor.swagger.io o Postman). */
+/** OpenAPI 3.1 specification of the backend (open it at https://editor.swagger.io or in Postman). */
 export const openapi = {
   openapi: '3.1.0',
   info: {
     title: 'Mercado Público Kit – API',
-    version: '1.0.0',
+    version: '2.0.0',
     description:
-      'Capa segura sobre la API oficial de Mercado Público (ChileCompra). Oculta el ticket, cachea respuestas, controla la cuota diaria y entrega datos paginados.',
+      "Secure layer over the official Mercado Público (ChileCompra) API. Hides the ticket, caches responses, controls the daily quota and returns paginated data. Records keep the official API's field names (in Spanish).",
   },
   servers: [{ url: '/api/v1' }],
   paths: {
-    '/salud': { get: { summary: 'Healthcheck', responses: { '200': { description: 'OK' } } } },
-    '/estado': { get: { summary: 'Porcentaje de cuota usado (detalle con Bearer ADMIN_TOKEN)', responses: { '200': { description: 'OK' } } } },
-    '/licitaciones': {
+    '/health': { get: { summary: 'Healthcheck', responses: { '200': { description: 'OK' } } } },
+    '/status': { get: { summary: 'Percentage of quota used (detail with Bearer ADMIN_TOKEN)', responses: { '200': { description: 'OK' } } } },
+    '/tenders': {
       get: {
-        summary: 'Buscar licitaciones',
+        summary: 'Search tenders',
         parameters: [
-          ...filtrosComunes,
-          { name: 'estado', in: 'query', schema: { type: 'string', enum: ESTADOS_LICITACION } },
-          { name: 'orden', in: 'query', schema: { type: 'string', enum: ['cierre_asc', 'cierre_desc', 'nombre'] } },
-          ...paginacion,
+          ...commonFilters,
+          { name: 'status', in: 'query', schema: { type: 'string', enum: TENDER_STATUSES }, description: 'Values as the official API expects them' },
+          { name: 'sort', in: 'query', schema: { type: 'string', enum: ['closing_asc', 'closing_desc', 'name'] } },
+          ...pagination,
         ],
-        responses: { '200': { description: 'Página de resultados', content: { 'application/json': { schema: pagina('LicitacionResumen') } } }, ...errores },
+        responses: { '200': { description: 'Page of results', content: { 'application/json': { schema: page('TenderSummary') } } }, ...errors },
       },
     },
-    '/licitaciones/{codigo}': {
+    '/tenders/{code}': {
       get: {
-        summary: 'Detalle de una licitación',
-        parameters: [{ name: 'codigo', in: 'path', required: true, schema: { type: 'string' }, example: '1509-5-L114' }],
-        responses: { '200': { description: 'Licitación completa (fechas, comprador, ítems, adjudicación)' }, '404': { description: 'No existe' }, ...errores },
+        summary: 'Tender detail',
+        parameters: [{ name: 'code', in: 'path', required: true, schema: { type: 'string' }, example: '1509-5-L114' }],
+        responses: { '200': { description: 'Full tender (dates, buyer, items, award)' }, '404': { description: 'Not found' }, ...errors },
       },
     },
-    '/licitaciones/{codigo}/analisis': {
+    '/tenders/{code}/analysis': {
       get: {
-        summary: 'Análisis con IA de una licitación (si el servicio de agentes está activado)',
-        parameters: [{ name: 'codigo', in: 'path', required: true, schema: { type: 'string' }, example: '1509-5-L114' }],
+        summary: 'AI analysis of a tender (if the agents service is enabled)',
+        parameters: [{ name: 'code', in: 'path', required: true, schema: { type: 'string' }, example: '1509-5-L114' }],
         responses: {
-          ...errores,
-          '200': { description: 'Resumen, condiciones, fechas clave, riesgos y preguntas sugeridas. Cabecera X-Analisis-Cache: HIT/MISS' },
-          '404': { description: 'La licitación no existe o el análisis no está habilitado' },
-          '422': { description: 'El modelo no pudo analizar la licitación' },
-          '503': { description: 'Servicio de análisis no disponible (ver Retry-After)' },
-          '504': { description: 'El análisis tardó demasiado' },
+          ...errors,
+          '200': { description: 'Summary, conditions, key dates, risks and suggested questions. Header X-Analysis-Cache: HIT/MISS' },
+          '404': { description: 'The tender does not exist or analysis is not enabled' },
+          '422': { description: 'The model could not analyze the tender' },
+          '503': { description: 'Analysis service unavailable (see Retry-After)' },
+          '504': { description: 'The analysis took too long' },
         },
       },
     },
-    '/ordenes-compra': {
+    '/purchase-orders': {
       get: {
-        summary: 'Buscar órdenes de compra',
-        parameters: [...filtrosComunes, { name: 'estado', in: 'query', schema: { type: 'string', enum: ESTADOS_OC } }, ...paginacion],
-        responses: { '200': { description: 'Página de resultados', content: { 'application/json': { schema: pagina('OrdenCompraResumen') } } }, ...errores },
+        summary: 'Search purchase orders',
+        parameters: [
+          ...commonFilters,
+          { name: 'status', in: 'query', schema: { type: 'string', enum: PURCHASE_ORDER_STATUSES }, description: 'Values as the official API expects them' },
+          ...pagination,
+        ],
+        responses: { '200': { description: 'Page of results', content: { 'application/json': { schema: page('PurchaseOrderSummary') } } }, ...errors },
       },
     },
-    '/ordenes-compra/{codigo}': {
+    '/purchase-orders/{code}': {
       get: {
-        summary: 'Detalle de una orden de compra',
-        parameters: [{ name: 'codigo', in: 'path', required: true, schema: { type: 'string' }, example: '2097-241-SE14' }],
-        responses: { '200': { description: 'Orden de compra completa' }, '404': { description: 'No existe' }, ...errores },
+        summary: 'Purchase order detail',
+        parameters: [{ name: 'code', in: 'path', required: true, schema: { type: 'string' }, example: '2097-241-SE14' }],
+        responses: { '200': { description: 'Full purchase order' }, '404': { description: 'Not found' }, ...errors },
       },
     },
-    '/proveedores/{rut}': {
+    '/suppliers/{rut}': {
       get: {
-        summary: 'Obtener el código de proveedor a partir del RUT',
+        summary: 'Get the supplier code from a RUT',
         parameters: [{ name: 'rut', in: 'path', required: true, schema: { type: 'string' }, example: '70.017.820-K' }],
-        responses: { '200': { description: 'Empresa', content: { 'application/json': { schema: { $ref: '#/components/schemas/Empresa' } } } }, '404': { description: 'No registrado' }, ...errores },
+        responses: { '200': { description: 'Company', content: { 'application/json': { schema: { $ref: '#/components/schemas/Company' } } } }, '404': { description: 'Not registered' }, ...errors },
       },
     },
-    '/compradores': {
+    '/buyers': {
       get: {
-        summary: 'Listar/buscar organismos compradores',
-        parameters: paginacion,
-        responses: { '200': { description: 'Página de organismos', content: { 'application/json': { schema: pagina('Empresa') } } }, ...errores },
+        summary: 'List/search buying organizations',
+        parameters: pagination,
+        responses: { '200': { description: 'Page of organizations', content: { 'application/json': { schema: page('Company') } } }, ...errors },
       },
     },
   },
@@ -105,23 +109,23 @@ export const openapi = {
     schemas: {
       Meta: {
         type: 'object',
-        properties: { desdeCache: { type: 'boolean' }, actualizado: { type: 'string', format: 'date-time' }, fechaConsulta: { type: ['string', 'null'] } },
+        properties: { fromCache: { type: 'boolean' }, updatedAt: { type: 'string', format: 'date-time' }, queryDate: { type: ['string', 'null'] } },
       },
-      LicitacionResumen: {
+      TenderSummary: {
         type: 'object',
         properties: {
           CodigoExterno: { type: 'string' },
           Nombre: { type: 'string' },
           CodigoEstado: { type: 'integer' },
-          EstadoNombre: { type: 'string' },
+          statusName: { type: 'string' },
           FechaCierre: { type: ['string', 'null'] },
         },
       },
-      OrdenCompraResumen: {
+      PurchaseOrderSummary: {
         type: 'object',
-        properties: { Codigo: { type: 'string' }, Nombre: { type: 'string' }, CodigoEstado: { type: 'integer' }, EstadoNombre: { type: 'string' } },
+        properties: { Codigo: { type: 'string' }, Nombre: { type: 'string' }, CodigoEstado: { type: 'integer' }, statusName: { type: 'string' } },
       },
-      Empresa: { type: 'object', properties: { CodigoEmpresa: { type: 'string' }, NombreEmpresa: { type: 'string' } } },
+      Company: { type: 'object', properties: { CodigoEmpresa: { type: 'string' }, NombreEmpresa: { type: 'string' } } },
     },
   },
 } as const;

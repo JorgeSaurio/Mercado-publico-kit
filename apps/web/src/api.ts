@@ -1,94 +1,95 @@
-import type { Empresa, Licitacion, OrdenCompra } from '@mp/sdk';
+import type { Company, PurchaseOrder, Tender } from '@mp/sdk';
 
 /**
- * Cliente del frontend. Habla SOLO con tu backend (nunca con api.mercadopublico.cl),
- * así el ticket queda protegido en el servidor.
+ * Frontend client. It talks ONLY to your backend (never to api.mercadopublico.cl),
+ * so the ticket stays protected on the server.
  */
 const BASE = `${(import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '')}/api/v1`;
 
-export class ErrorApi extends Error {
-  constructor(readonly status: number, mensaje: string) {
-    super(mensaje);
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
   }
 }
 
-async function get<T>(ruta: string, params?: Record<string, string | number | undefined>): Promise<T> {
+async function get<T>(path: string, params?: Record<string, string | number | undefined>): Promise<T> {
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(params ?? {})) if (v !== undefined && v !== '') qs.set(k, String(v));
-  const url = `${BASE}${ruta}${qs.size ? `?${qs}` : ''}`;
+  const url = `${BASE}${path}${qs.size ? `?${qs}` : ''}`;
   let res: Response;
   try {
     res = await fetch(url, { headers: { Accept: 'application/json' } });
   } catch {
-    throw new ErrorApi(0, 'Sin conexión con el servidor. Revisa tu internet.');
+    throw new ApiError(0, 'No connection to the server. Check your internet connection.');
   }
-  const cuerpo = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ErrorApi(res.status, cuerpo.error ?? `Error ${res.status}`);
-  return cuerpo as T;
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(res.status, body.error ?? `Error ${res.status}`);
+  return body as T;
 }
 
-export interface Pagina<T> {
+export interface Page<T> {
   total: number;
-  pagina: number;
-  porPagina: number;
+  page: number;
+  perPage: number;
   items: T[];
-  meta: { desdeCache: boolean; actualizado: string; fechaConsulta: string | null };
+  meta: { fromCache: boolean; updatedAt: string; queryDate: string | null };
 }
 
-export type LicitacionResumen = Licitacion & { EstadoNombre: string };
-export type OrdenCompraResumen = OrdenCompra & { EstadoNombre: string };
+export type TenderSummary = Tender & { statusName: string };
+export type PurchaseOrderSummary = PurchaseOrder & { statusName: string };
 
-export interface ParamsBusqueda {
-  fecha?: string;
-  estado?: string;
-  organismo?: string;
-  proveedor?: string;
+export interface SearchParams {
+  date?: string;
+  status?: string;
+  buyer?: string;
+  supplier?: string;
   q?: string;
-  orden?: string;
-  pagina?: number;
-  porPagina?: number;
+  sort?: string;
+  page?: number;
+  perPage?: number;
 }
 
-export interface EstadoServidor {
-  modo: 'mock' | 'real';
-  /** Público: solo el porcentaje de la cuota diaria usado (el detalle exige token de administración). */
-  cuota: { porcentaje: number };
+export interface ServerStatus {
+  mode: 'mock' | 'real';
+  /** Public: only the percentage of the daily quota used (the detail requires the admin token). */
+  quota: { percent: number };
 }
 
-export interface Salud {
+export interface Health {
   ok: boolean;
-  modo: 'mock' | 'real';
-  /** El servidor tiene activado el análisis con IA. */
-  analisis?: boolean;
+  mode: 'mock' | 'real';
+  /** The server has AI analysis enabled. */
+  analysis?: boolean;
 }
 
-/** Salida del servicio de agentes (apps/agents/agentes/modelos.py: AnalisisLicitacion). */
-export interface AnalisisLicitacion {
-  resumen: string;
-  que_se_compra: string[];
-  requisitos_y_condiciones: string[];
-  fechas_clave: { hito: string; fecha: string }[];
-  riesgos_y_alertas: string[];
-  preguntas_para_el_comprador: string[];
-  complejidad: 'baja' | 'media' | 'alta';
-  perfil_proveedor: string;
+/** Output of the agents service (apps/agents/mp_agents/models.py: TenderAnalysis). */
+export interface TenderAnalysis {
+  summary: string;
+  what_is_being_bought: string[];
+  requirements_and_conditions: string[];
+  key_dates: { milestone: string; date: string }[];
+  risks_and_alerts: string[];
+  questions_for_the_buyer: string[];
+  complexity: 'low' | 'medium' | 'high';
+  supplier_profile: string;
 }
 
-export interface RespuestaAnalisis {
-  analisis: AnalisisLicitacion;
-  modelo: string;
-  generado: string;
-  desdeCache: boolean;
+export interface AnalysisResponse {
+  analysis: TenderAnalysis;
+  provider: string;
+  model: string;
+  generated_at: string;
+  fromCache: boolean;
 }
 
 export const api = {
-  salud: () => get<Salud>('/salud'),
-  estado: () => get<EstadoServidor>('/estado'),
-  analisisLicitacion: (codigo: string) => get<RespuestaAnalisis>(`/licitaciones/${encodeURIComponent(codigo)}/analisis`),
-  licitaciones: (p: ParamsBusqueda) => get<Pagina<LicitacionResumen>>('/licitaciones', { ...p }),
-  licitacion: (codigo: string) => get<Licitacion>(`/licitaciones/${encodeURIComponent(codigo)}`),
-  ordenes: (p: ParamsBusqueda) => get<Pagina<OrdenCompraResumen>>('/ordenes-compra', { ...p }),
-  orden: (codigo: string) => get<OrdenCompra>(`/ordenes-compra/${encodeURIComponent(codigo)}`),
-  proveedor: (rut: string) => get<Empresa>(`/proveedores/${encodeURIComponent(rut)}`),
-  compradores: (p: { q?: string; pagina?: number; porPagina?: number }) => get<Pagina<Empresa>>('/compradores', p),
+  health: () => get<Health>('/health'),
+  status: () => get<ServerStatus>('/status'),
+  tenderAnalysis: (code: string) => get<AnalysisResponse>(`/tenders/${encodeURIComponent(code)}/analysis`),
+  tenders: (p: SearchParams) => get<Page<TenderSummary>>('/tenders', { ...p }),
+  tender: (code: string) => get<Tender>(`/tenders/${encodeURIComponent(code)}`),
+  purchaseOrders: (p: SearchParams) => get<Page<PurchaseOrderSummary>>('/purchase-orders', { ...p }),
+  purchaseOrder: (code: string) => get<PurchaseOrder>(`/purchase-orders/${encodeURIComponent(code)}`),
+  supplier: (rut: string) => get<Company>(`/suppliers/${encodeURIComponent(rut)}`),
+  buyers: (p: { q?: string; page?: number; perPage?: number }) => get<Page<Company>>('/buyers', p),
 };

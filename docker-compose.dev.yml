@@ -1,4 +1,4 @@
-# Redis y Postgres para desarrollo local (npm run dev), expuestos solo en localhost.
+# Redis and Postgres for local development (npm run dev), exposed on localhost only.
 #   docker compose -f docker-compose.dev.yml up -d
 # y en .env:
 #   REDIS_URL=redis://localhost:6379/0

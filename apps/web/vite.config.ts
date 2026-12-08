@@ -16,8 +16,8 @@ export default defineConfig(({ mode }) => {
         manifest: {
           name: 'Mercado Público Kit',
           short_name: 'MP Kit',
-          description: 'Explora licitaciones y órdenes de compra del Estado de Chile',
-          lang: 'es-CL',
+          description: 'Explore Chilean government tenders and purchase orders',
+          lang: 'en',
           theme_color: '#17181c',
           background_color: '#f5f3ee',
           display: 'standalone',
@@ -28,16 +28,16 @@ export default defineConfig(({ mode }) => {
           ],
         },
         workbox: {
-          // Incluye las fuentes autoalojadas para que la app se vea igual sin conexión
+          // Includes the self-hosted fonts so the app looks the same offline
           globPatterns: ['**/*.{js,css,html,svg,woff2}'],
-          // Respuestas de la API: primero red, si falla usa lo último guardado (sirve offline)
+          // API responses: network first, falling back to the last stored copy (works offline)
           runtimeCaching: [
             {
-              // No se guardan en el dispositivo las búsquedas por RUT (posible dato personal) ni el estado del servidor
+              // RUT searches (possible personal data) and server status are never stored on the device
               urlPattern: ({ url }) =>
                 url.pathname.startsWith('/api/v1/') &&
-                !url.pathname.startsWith('/api/v1/proveedores/') &&
-                url.pathname !== '/api/v1/estado',
+                !url.pathname.startsWith('/api/v1/suppliers/') &&
+                url.pathname !== '/api/v1/status',
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'mp-api',

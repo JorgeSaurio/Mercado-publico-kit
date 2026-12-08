@@ -1,52 +1,51 @@
 import pg from 'pg';
-import type { Empresa, Licitacion, OrdenCompra } from '@mp/sdk';
+import type { Company, PurchaseOrder, Tender } from '@mp/sdk';
 
 /**
- * Persistencia del histórico en Postgres.
+ * History persistence in Postgres.
  *
- * Objetivos:
- * - Que los agentes/analítica consulten el histórico sin gastar la cuota diaria del ticket.
- * - Servir el detalle guardado si Mercado Público falla o se agota la cuota.
+ * Goals:
+ * - Let agents/analytics query the history without spending the ticket's daily quota.
+ * - Serve the stored detail if Mercado Público fails or the quota runs out.
  *
- * Ley 21.719: se guardan datos minimizados (sin contactos de funcionarios ni de proveedores, ni
- * RUT/dirección de proveedores: ver licitacionParaHistorico/ordenParaHistorico en servicio.ts).
- * Sí queda el nombre del proveedor y su código de Mercado Público, que pueden corresponder a una
- * persona natural: por eso hay plazo de retención (purgarAntiguos, HISTORICO_RETENCION_DIAS).
- * No se guardan búsquedas por RUT.
+ * Chilean Law 21.719: minimized data is stored (no contacts of officials or suppliers, nor supplier
+ * RUT/address: see tenderForHistory/purchaseOrderForHistory in service.ts). The supplier's name and
+ * its Mercado Público code do remain, and may belong to a natural person: hence the retention
+ * period (purgeOld, HISTORY_RETENTION_DAYS). Lookups by RUT are never stored.
  */
 
-export interface Guardado<T> {
-  valor: T;
-  actualizado: Date;
+export interface Stored<T> {
+  value: T;
+  updatedAt: Date;
 }
 
-export interface Repositorio {
-  guardarLicitaciones(items: Licitacion[]): Promise<void>;
-  guardarLicitacionDetalle(l: Licitacion): Promise<void>;
-  licitacionDetalle(codigo: string): Promise<Guardado<Licitacion> | null>;
-  guardarOrdenes(items: OrdenCompra[]): Promise<void>;
-  guardarOrdenDetalle(o: OrdenCompra): Promise<void>;
-  ordenDetalle(codigo: string): Promise<Guardado<OrdenCompra> | null>;
-  guardarCompradores(items: Empresa[]): Promise<void>;
-  /** Elimina lo no actualizado en los últimos `dias` días. Devuelve cuántas filas borró. */
-  purgarAntiguos(dias: number, lote?: number): Promise<number>;
-  disponible(): Promise<boolean>;
-  cerrar(): Promise<void>;
+export interface Repository {
+  saveTenders(items: Tender[]): Promise<void>;
+  saveTenderDetail(t: Tender): Promise<void>;
+  tenderDetail(code: string): Promise<Stored<Tender> | null>;
+  savePurchaseOrders(items: PurchaseOrder[]): Promise<void>;
+  savePurchaseOrderDetail(o: PurchaseOrder): Promise<void>;
+  purchaseOrderDetail(code: string): Promise<Stored<PurchaseOrder> | null>;
+  saveBuyers(items: Company[]): Promise<void>;
+  /** Deletes whatever was not updated in the last `days` days. Returns how many rows it deleted. */
+  purgeOld(days: number, batch?: number): Promise<number>;
+  available(): Promise<boolean>;
+  close(): Promise<void>;
 }
 
-// ─── Migraciones ────────────────────────────────────────────────────
-// Solo se agregan al final; nunca se edita una ya publicada.
+// ─── Migrations ─────────────────────────────────────────────────────
+// Only appended at the end; a published one is never edited.
 
-export const MIGRACIONES: { version: number; nombre: string; sql: string }[] = [
+export const MIGRATIONS: { version: number; name: string; sql: string }[] = [
   {
     version: 1,
-    nombre: 'historico inicial',
+    name: 'historico inicial',
     sql: `
       CREATE TABLE licitaciones (
         codigo              text PRIMARY KEY,
         nombre              text NOT NULL,
         codigo_estado       integer NOT NULL,
-        fecha_cierre        timestamp,          -- hora de Chile continental, sin zona (como la entrega la API)
+        fecha_cierre        timestamp,          -- continental Chile time, no zone (as the API returns it)
         codigo_organismo    text,
         nombre_organismo    text,
         monto_estimado      numeric,
@@ -89,24 +88,83 @@ export const MIGRACIONES: { version: number; nombre: string; sql: string }[] = [
       );
     `,
   },
+  {
+    version: 2,
+    name: 'english names',
+    sql: `
+      ALTER TABLE licitaciones RENAME TO tenders;
+      ALTER TABLE tenders RENAME COLUMN codigo TO code;
+      ALTER TABLE tenders RENAME COLUMN nombre TO name;
+      ALTER TABLE tenders RENAME COLUMN codigo_estado TO status_code;
+      ALTER TABLE tenders RENAME COLUMN fecha_cierre TO closing_date;
+      ALTER TABLE tenders RENAME COLUMN codigo_organismo TO buyer_code;
+      ALTER TABLE tenders RENAME COLUMN nombre_organismo TO buyer_name;
+      ALTER TABLE tenders RENAME COLUMN monto_estimado TO estimated_amount;
+      ALTER TABLE tenders RENAME COLUMN detalle TO detail;
+      ALTER TABLE tenders RENAME COLUMN detalle_actualizado TO detail_updated_at;
+      ALTER TABLE tenders RENAME COLUMN primera_vez TO first_seen_at;
+      ALTER TABLE tenders RENAME COLUMN actualizado TO updated_at;
+      ALTER INDEX licitaciones_pkey RENAME TO tenders_pkey;
+      ALTER INDEX licitaciones_estado_idx RENAME TO tenders_status_idx;
+      ALTER INDEX licitaciones_cierre_idx RENAME TO tenders_closing_idx;
+      ALTER INDEX licitaciones_organismo_idx RENAME TO tenders_buyer_idx;
+
+      ALTER TABLE ordenes_compra RENAME TO purchase_orders;
+      ALTER TABLE purchase_orders RENAME COLUMN codigo TO code;
+      ALTER TABLE purchase_orders RENAME COLUMN nombre TO name;
+      ALTER TABLE purchase_orders RENAME COLUMN codigo_estado TO status_code;
+      ALTER TABLE purchase_orders RENAME COLUMN codigo_licitacion TO tender_code;
+      ALTER TABLE purchase_orders RENAME COLUMN codigo_organismo TO buyer_code;
+      ALTER TABLE purchase_orders RENAME COLUMN nombre_organismo TO buyer_name;
+      ALTER TABLE purchase_orders RENAME COLUMN codigo_proveedor TO supplier_code;
+      ALTER TABLE purchase_orders RENAME COLUMN nombre_proveedor TO supplier_name;
+      ALTER TABLE purchase_orders RENAME COLUMN moneda TO currency;
+      ALTER TABLE purchase_orders RENAME COLUMN fecha_creacion TO created_date;
+      ALTER TABLE purchase_orders RENAME COLUMN detalle TO detail;
+      ALTER TABLE purchase_orders RENAME COLUMN detalle_actualizado TO detail_updated_at;
+      ALTER TABLE purchase_orders RENAME COLUMN primera_vez TO first_seen_at;
+      ALTER TABLE purchase_orders RENAME COLUMN actualizado TO updated_at;
+      ALTER INDEX ordenes_compra_pkey RENAME TO purchase_orders_pkey;
+      ALTER INDEX ordenes_estado_idx RENAME TO purchase_orders_status_idx;
+      ALTER INDEX ordenes_organismo_idx RENAME TO purchase_orders_buyer_idx;
+      ALTER INDEX ordenes_proveedor_idx RENAME TO purchase_orders_supplier_idx;
+      ALTER INDEX ordenes_licitacion_idx RENAME TO purchase_orders_tender_idx;
+      ALTER INDEX ordenes_creacion_idx RENAME TO purchase_orders_created_idx;
+
+      ALTER TABLE compradores RENAME TO buyers;
+      ALTER TABLE buyers RENAME COLUMN codigo TO code;
+      ALTER TABLE buyers RENAME COLUMN nombre TO name;
+      ALTER TABLE buyers RENAME COLUMN actualizado TO updated_at;
+      ALTER INDEX compradores_pkey RENAME TO buyers_pkey;
+    `,
+  },
 ];
 
-const LOCK_MIGRACIONES = 72_104_001; // pg_advisory_xact_lock: evita que dos instancias migren a la vez
+const MIGRATIONS_LOCK = 72_104_001; // pg_advisory_xact_lock: keeps two instances from migrating at once
 
-export async function migrar(pool: pg.Pool, log: (m: string) => void = console.log) {
+export async function migrate(pool: pg.Pool, log: (m: string) => void = console.log) {
   const c = await pool.connect();
   try {
     await c.query('BEGIN');
-    await c.query('SELECT pg_advisory_xact_lock($1)', [LOCK_MIGRACIONES]);
-    await c.query(`CREATE TABLE IF NOT EXISTS schema_migraciones (
-      version integer PRIMARY KEY, nombre text NOT NULL, aplicada timestamptz NOT NULL DEFAULT now())`);
-    const { rows } = await c.query<{ version: number }>('SELECT version FROM schema_migraciones');
-    const aplicadas = new Set(rows.map((r) => r.version));
-    for (const m of MIGRACIONES) {
-      if (aplicadas.has(m.version)) continue;
+    await c.query('SELECT pg_advisory_xact_lock($1)', [MIGRATIONS_LOCK]);
+    // Databases created before the English rename keep their bookkeeping table: rename it in place
+    await c.query(`DO $$ BEGIN
+      IF to_regclass('schema_migraciones') IS NOT NULL AND to_regclass('schema_migrations') IS NULL THEN
+        ALTER TABLE schema_migraciones RENAME TO schema_migrations;
+        ALTER TABLE schema_migrations RENAME COLUMN nombre TO name;
+        ALTER TABLE schema_migrations RENAME COLUMN aplicada TO applied_at;
+        ALTER INDEX schema_migraciones_pkey RENAME TO schema_migrations_pkey;
+      END IF;
+    END $$`);
+    await c.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
+      version integer PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+    const { rows } = await c.query<{ version: number }>('SELECT version FROM schema_migrations');
+    const applied = new Set(rows.map((r) => r.version));
+    for (const m of MIGRATIONS) {
+      if (applied.has(m.version)) continue;
       await c.query(m.sql);
-      await c.query('INSERT INTO schema_migraciones (version, nombre) VALUES ($1, $2)', [m.version, m.nombre]);
-      log(`[db] migración ${m.version} aplicada: ${m.nombre}`);
+      await c.query('INSERT INTO schema_migrations (version, name) VALUES ($1, $2)', [m.version, m.name]);
+      log(`[db] migration ${m.version} applied: ${m.name}`);
     }
     await c.query('COMMIT');
   } catch (e) {
@@ -117,7 +175,7 @@ export async function migrar(pool: pg.Pool, log: (m: string) => void = console.l
   }
 }
 
-export function crearPool(url: string) {
+export function createPool(url: string) {
   const pool = new pg.Pool({
     connectionString: url,
     max: 10,
@@ -126,111 +184,111 @@ export function crearPool(url: string) {
     statement_timeout: 15_000,
     application_name: 'mp-api',
   });
-  // Un error en una conexión inactiva no debe tumbar el proceso
+  // An error on an idle connection must not bring the process down
   pool.on('error', (e) => console.error(`[db] ${e.message}`));
   return pool;
 }
 
-// ─── Utilidades ─────────────────────────────────────────────────────
+// ─── Utilities ──────────────────────────────────────────────────────
 
-/** Fechas de la API ('2024-05-10T15:00:00'); cualquier otra cosa se guarda como null. */
-const fechaSql = (f?: string | null) => (f && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(f) ? f : null);
+/** API dates ('2024-05-10T15:00:00'); anything else is stored as null. */
+const sqlDate = (f?: string | null) => (f && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(f) ? f : null);
 const num = (n?: number | null) => (typeof n === 'number' && Number.isFinite(n) ? n : null);
-const LOTE = 1_000;
+const BATCH = 1_000;
 
-/** Divide en lotes sin códigos repetidos (ON CONFLICT no admite tocar la misma fila dos veces). */
-function lotes<T extends { codigo: string }>(items: T[]) {
-  const unicos = [...new Map(items.map((i) => [i.codigo, i])).values()];
+/** Splits into batches without repeated codes (ON CONFLICT cannot touch the same row twice). */
+function batches<T extends { code: string }>(items: T[]) {
+  const unique = [...new Map(items.map((i) => [i.code, i])).values()];
   const r: T[][] = [];
-  for (let i = 0; i < unicos.length; i += LOTE) r.push(unicos.slice(i, i + LOTE));
+  for (let i = 0; i < unique.length; i += BATCH) r.push(unique.slice(i, i + BATCH));
   return r;
 }
 
-// ─── Repositorio Postgres ───────────────────────────────────────────
+// ─── Postgres repository ────────────────────────────────────────────
 
-export class RepositorioPg implements Repositorio {
+export class PgRepository implements Repository {
   constructor(private readonly pool: pg.Pool) {}
 
-  async guardarLicitaciones(items: Licitacion[]) {
-    const filas = items
-      .filter((l) => l?.CodigoExterno && l.Nombre != null)
-      .map((l) => ({ codigo: l.CodigoExterno, nombre: l.Nombre, codigo_estado: l.CodigoEstado, fecha_cierre: fechaSql(l.FechaCierre) }));
-    for (const lote of lotes(filas)) {
-      // Las listas traen datos básicos: no tocan el detalle ya guardado
+  async saveTenders(items: Tender[]) {
+    const rows = items
+      .filter((t) => t?.CodigoExterno && t.Nombre != null)
+      .map((t) => ({ code: t.CodigoExterno, name: t.Nombre, status_code: t.CodigoEstado, closing_date: sqlDate(t.FechaCierre) }));
+    for (const batch of batches(rows)) {
+      // Lists carry basic data: they do not touch the stored detail
       await this.pool.query(
-        `INSERT INTO licitaciones (codigo, nombre, codigo_estado, fecha_cierre)
-         SELECT codigo, nombre, codigo_estado, fecha_cierre
-         FROM jsonb_to_recordset($1::jsonb) AS x(codigo text, nombre text, codigo_estado int, fecha_cierre timestamp)
-         ON CONFLICT (codigo) DO UPDATE SET
-           nombre = EXCLUDED.nombre,
-           codigo_estado = EXCLUDED.codigo_estado,
-           fecha_cierre = COALESCE(EXCLUDED.fecha_cierre, licitaciones.fecha_cierre),
-           actualizado = now()`,
-        [JSON.stringify(lote)],
+        `INSERT INTO tenders (code, name, status_code, closing_date)
+         SELECT code, name, status_code, closing_date
+         FROM jsonb_to_recordset($1::jsonb) AS x(code text, name text, status_code int, closing_date timestamp)
+         ON CONFLICT (code) DO UPDATE SET
+           name = EXCLUDED.name,
+           status_code = EXCLUDED.status_code,
+           closing_date = COALESCE(EXCLUDED.closing_date, tenders.closing_date),
+           updated_at = now()`,
+        [JSON.stringify(batch)],
       );
     }
   }
 
-  async guardarLicitacionDetalle(l: Licitacion) {
+  async saveTenderDetail(t: Tender) {
     await this.pool.query(
-      `INSERT INTO licitaciones (codigo, nombre, codigo_estado, fecha_cierre, codigo_organismo, nombre_organismo,
-                                 monto_estimado, detalle, detalle_actualizado)
+      `INSERT INTO tenders (code, name, status_code, closing_date, buyer_code, buyer_name,
+                            estimated_amount, detail, detail_updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
-       ON CONFLICT (codigo) DO UPDATE SET
-         nombre = EXCLUDED.nombre, codigo_estado = EXCLUDED.codigo_estado,
-         fecha_cierre = COALESCE(EXCLUDED.fecha_cierre, licitaciones.fecha_cierre),
-         codigo_organismo = EXCLUDED.codigo_organismo, nombre_organismo = EXCLUDED.nombre_organismo,
-         monto_estimado = EXCLUDED.monto_estimado, detalle = EXCLUDED.detalle,
-         detalle_actualizado = now(), actualizado = now()`,
+       ON CONFLICT (code) DO UPDATE SET
+         name = EXCLUDED.name, status_code = EXCLUDED.status_code,
+         closing_date = COALESCE(EXCLUDED.closing_date, tenders.closing_date),
+         buyer_code = EXCLUDED.buyer_code, buyer_name = EXCLUDED.buyer_name,
+         estimated_amount = EXCLUDED.estimated_amount, detail = EXCLUDED.detail,
+         detail_updated_at = now(), updated_at = now()`,
       [
-        l.CodigoExterno,
-        l.Nombre,
-        l.CodigoEstado,
-        fechaSql(l.FechaCierre ?? l.Fechas?.FechaCierre),
-        l.Comprador?.CodigoOrganismo ?? null,
-        l.Comprador?.NombreOrganismo ?? null,
-        num(l.MontoEstimado),
-        JSON.stringify(l),
+        t.CodigoExterno,
+        t.Nombre,
+        t.CodigoEstado,
+        sqlDate(t.FechaCierre ?? t.Fechas?.FechaCierre),
+        t.Comprador?.CodigoOrganismo ?? null,
+        t.Comprador?.NombreOrganismo ?? null,
+        num(t.MontoEstimado),
+        JSON.stringify(t),
       ],
     );
   }
 
-  async licitacionDetalle(codigo: string) {
-    const { rows } = await this.pool.query<{ detalle: Licitacion; detalle_actualizado: Date }>(
-      'SELECT detalle, detalle_actualizado FROM licitaciones WHERE codigo = $1 AND detalle IS NOT NULL',
-      [codigo],
+  async tenderDetail(code: string) {
+    const { rows } = await this.pool.query<{ detail: Tender; detail_updated_at: Date }>(
+      'SELECT detail, detail_updated_at FROM tenders WHERE code = $1 AND detail IS NOT NULL',
+      [code],
     );
-    return rows[0] ? { valor: rows[0].detalle, actualizado: rows[0].detalle_actualizado } : null;
+    return rows[0] ? { value: rows[0].detail, updatedAt: rows[0].detail_updated_at } : null;
   }
 
-  async guardarOrdenes(items: OrdenCompra[]) {
-    const filas = items
+  async savePurchaseOrders(items: PurchaseOrder[]) {
+    const rows = items
       .filter((o) => o?.Codigo && o.Nombre != null)
-      .map((o) => ({ codigo: o.Codigo, nombre: o.Nombre, codigo_estado: o.CodigoEstado }));
-    for (const lote of lotes(filas)) {
+      .map((o) => ({ code: o.Codigo, name: o.Nombre, status_code: o.CodigoEstado }));
+    for (const batch of batches(rows)) {
       await this.pool.query(
-        `INSERT INTO ordenes_compra (codigo, nombre, codigo_estado)
-         SELECT codigo, nombre, codigo_estado
-         FROM jsonb_to_recordset($1::jsonb) AS x(codigo text, nombre text, codigo_estado int)
-         ON CONFLICT (codigo) DO UPDATE SET
-           nombre = EXCLUDED.nombre, codigo_estado = EXCLUDED.codigo_estado, actualizado = now()`,
-        [JSON.stringify(lote)],
+        `INSERT INTO purchase_orders (code, name, status_code)
+         SELECT code, name, status_code
+         FROM jsonb_to_recordset($1::jsonb) AS x(code text, name text, status_code int)
+         ON CONFLICT (code) DO UPDATE SET
+           name = EXCLUDED.name, status_code = EXCLUDED.status_code, updated_at = now()`,
+        [JSON.stringify(batch)],
       );
     }
   }
 
-  async guardarOrdenDetalle(o: OrdenCompra) {
+  async savePurchaseOrderDetail(o: PurchaseOrder) {
     await this.pool.query(
-      `INSERT INTO ordenes_compra (codigo, nombre, codigo_estado, codigo_licitacion, codigo_organismo, nombre_organismo,
-                                   codigo_proveedor, nombre_proveedor, total, moneda, fecha_creacion, detalle, detalle_actualizado)
+      `INSERT INTO purchase_orders (code, name, status_code, tender_code, buyer_code, buyer_name,
+                                    supplier_code, supplier_name, total, currency, created_date, detail, detail_updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())
-       ON CONFLICT (codigo) DO UPDATE SET
-         nombre = EXCLUDED.nombre, codigo_estado = EXCLUDED.codigo_estado,
-         codigo_licitacion = EXCLUDED.codigo_licitacion, codigo_organismo = EXCLUDED.codigo_organismo,
-         nombre_organismo = EXCLUDED.nombre_organismo, codigo_proveedor = EXCLUDED.codigo_proveedor,
-         nombre_proveedor = EXCLUDED.nombre_proveedor, total = EXCLUDED.total, moneda = EXCLUDED.moneda,
-         fecha_creacion = EXCLUDED.fecha_creacion, detalle = EXCLUDED.detalle,
-         detalle_actualizado = now(), actualizado = now()`,
+       ON CONFLICT (code) DO UPDATE SET
+         name = EXCLUDED.name, status_code = EXCLUDED.status_code,
+         tender_code = EXCLUDED.tender_code, buyer_code = EXCLUDED.buyer_code,
+         buyer_name = EXCLUDED.buyer_name, supplier_code = EXCLUDED.supplier_code,
+         supplier_name = EXCLUDED.supplier_name, total = EXCLUDED.total, currency = EXCLUDED.currency,
+         created_date = EXCLUDED.created_date, detail = EXCLUDED.detail,
+         detail_updated_at = now(), updated_at = now()`,
       [
         o.Codigo,
         o.Nombre,
@@ -242,55 +300,55 @@ export class RepositorioPg implements Repositorio {
         o.Proveedor?.Nombre ?? null,
         num(o.Total),
         o.TipoMoneda ?? null,
-        fechaSql(o.Fechas?.FechaCreacion),
+        sqlDate(o.Fechas?.FechaCreacion),
         JSON.stringify(o),
       ],
     );
   }
 
-  async ordenDetalle(codigo: string) {
-    const { rows } = await this.pool.query<{ detalle: OrdenCompra; detalle_actualizado: Date }>(
-      'SELECT detalle, detalle_actualizado FROM ordenes_compra WHERE codigo = $1 AND detalle IS NOT NULL',
-      [codigo],
+  async purchaseOrderDetail(code: string) {
+    const { rows } = await this.pool.query<{ detail: PurchaseOrder; detail_updated_at: Date }>(
+      'SELECT detail, detail_updated_at FROM purchase_orders WHERE code = $1 AND detail IS NOT NULL',
+      [code],
     );
-    return rows[0] ? { valor: rows[0].detalle, actualizado: rows[0].detalle_actualizado } : null;
+    return rows[0] ? { value: rows[0].detail, updatedAt: rows[0].detail_updated_at } : null;
   }
 
-  async guardarCompradores(items: Empresa[]) {
-    const filas = items
+  async saveBuyers(items: Company[]) {
+    const rows = items
       .filter((c) => c?.CodigoEmpresa && c.NombreEmpresa != null)
-      .map((c) => ({ codigo: c.CodigoEmpresa, nombre: c.NombreEmpresa }));
-    for (const lote of lotes(filas)) {
+      .map((c) => ({ code: c.CodigoEmpresa, name: c.NombreEmpresa }));
+    for (const batch of batches(rows)) {
       await this.pool.query(
-        `INSERT INTO compradores (codigo, nombre)
-         SELECT codigo, nombre FROM jsonb_to_recordset($1::jsonb) AS x(codigo text, nombre text)
-         ON CONFLICT (codigo) DO UPDATE SET nombre = EXCLUDED.nombre, actualizado = now()`,
-        [JSON.stringify(lote)],
+        `INSERT INTO buyers (code, name)
+         SELECT code, name FROM jsonb_to_recordset($1::jsonb) AS x(code text, name text)
+         ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, updated_at = now()`,
+        [JSON.stringify(batch)],
       );
     }
   }
 
   /**
-   * Borra por lotes: cada DELETE es corto (no choca con statement_timeout ni bloquea mucho rato),
-   * así la purga avanza aunque la tabla tenga millones de filas vencidas.
+   * Deletes in batches: each DELETE is short (does not hit statement_timeout or lock for long),
+   * so the purge makes progress even if the table has millions of expired rows.
    */
-  async purgarAntiguos(dias: number, lote = 5_000) {
-    let borradas = 0;
-    for (const tabla of ['licitaciones', 'ordenes_compra', 'compradores']) {
+  async purgeOld(days: number, batch = 5_000) {
+    let deleted = 0;
+    for (const table of ['tenders', 'purchase_orders', 'buyers']) {
       for (;;) {
         const r = await this.pool.query(
-          `DELETE FROM ${tabla} WHERE ctid IN (
-             SELECT ctid FROM ${tabla} WHERE actualizado < now() - make_interval(days => $1) LIMIT $2)`,
-          [dias, lote],
+          `DELETE FROM ${table} WHERE ctid IN (
+             SELECT ctid FROM ${table} WHERE updated_at < now() - make_interval(days => $1) LIMIT $2)`,
+          [days, batch],
         );
-        borradas += r.rowCount ?? 0;
-        if ((r.rowCount ?? 0) < lote) break;
+        deleted += r.rowCount ?? 0;
+        if ((r.rowCount ?? 0) < batch) break;
       }
     }
-    return borradas;
+    return deleted;
   }
 
-  async disponible() {
+  async available() {
     try {
       await this.pool.query('SELECT 1');
       return true;
@@ -299,7 +357,7 @@ export class RepositorioPg implements Repositorio {
     }
   }
 
-  async cerrar() {
+  async close() {
     await this.pool.end();
   }
 }

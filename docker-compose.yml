@@ -2,27 +2,27 @@ services:
   mercado-publico:
     build: .
     ports:
-      # Solo localhost: publica hacia internet a través de un proxy inverso con TLS (nginx, Caddy, Traefik…)
+      # Localhost only: expose it to the internet through a TLS reverse proxy (nginx, Caddy, Traefik…)
       - "127.0.0.1:3001:3001"
     env_file: .env
     environment:
-      # Se arman con las contraseñas del .env (usa valores hexadecimales: openssl rand -hex 24)
-      REDIS_URL: redis://:${REDIS_PASSWORD:?Define REDIS_PASSWORD en .env}@redis:6379/0
-      DATABASE_URL: postgres://mp:${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}@postgres:5432/mercado_publico
-      # Análisis con IA: define AGENTES_URL=http://agentes:8000 y AGENTES_TOKEN en .env, y levanta con
-      # `docker compose --profile agentes up`. Vacío = desactivado.
-      AGENTES_URL: ${AGENTES_URL:-}
-      # Actívalo SOLO si hay un proxy (Nginx, Traefik, Cloud Run…) delante y el puerto 3001 no está expuesto
-      # a internet. Si no, cualquiera puede falsificar X-Forwarded-For y saltarse el rate limit.
+      # Built from the passwords in .env (use hexadecimal values: openssl rand -hex 24)
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
+      DATABASE_URL: postgres://mp:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/mercado_publico
+      # AI analysis: set AGENTS_URL=http://agents:8000 and AGENTS_TOKEN in .env, and start with
+      # `docker compose --profile agents up`. Empty = disabled.
+      AGENTS_URL: ${AGENTS_URL:-}
+      # Enable it ONLY if there is a proxy (Nginx, Traefik, Cloud Run…) in front and port 3001 is not exposed
+      # to the internet. Otherwise anyone can spoof X-Forwarded-For and bypass the rate limit.
       # TRUST_PROXY: "1"
     depends_on:
       redis:
         condition: service_healthy
       postgres:
         condition: service_healthy
-    networks: [publica, interna, agentes]
+    networks: [public, internal, agents]
     restart: unless-stopped
-    # Endurecimiento del contenedor
+    # Container hardening
     read_only: true
     tmpfs:
       - /tmp
@@ -33,14 +33,14 @@ services:
     pids_limit: 200
     mem_limit: 512m
 
-  # Caché, rate limits y cuota compartidos. Solo datos efímeros (todo con TTL): no necesita disco.
+  # Shared cache, rate limits and quota. Ephemeral data only (everything has a TTL): no disk needed.
   redis:
     image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
-    # La contraseña se escribe en un redis.conf dentro del tmpfs (permisos 600) en vez de pasarla como
-    # argumento: no aparece en la línea de comandos (ps). Sigue visible para quien tenga acceso al
-    # daemon de Docker (docker inspect), que de todos modos equivale a ser root en el host.
+    # The password is written to a redis.conf inside the tmpfs (mode 600) instead of passing it as an
+    # argument: it doesn't show up on the command line (ps). It is still visible to anyone with access to
+    # the Docker daemon (docker inspect), which is equivalent to root on the host anyway.
     environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD:?Define REDIS_PASSWORD en .env}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
     entrypoint:
       - sh
       - -c
@@ -57,9 +57,9 @@ services:
       - "no"
       - --maxmemory
       - 256mb
-      # Al llenarse expulsa las claves con TTL MENOS FRECUENTADAS: entradas de caché poco pedidas antes que
-      # los contadores de cuota y rate limit (se tocan en cada petición). Aun si se perdiera la clave de
-      # cuota, el SDK no retrocede su contador local.
+      # When full it evicts the LEAST FREQUENTLY USED keys with a TTL: rarely requested cache entries before
+      # the quota and rate-limit counters (touched on every request). Even if the quota key were lost,
+      # the SDK never moves its local counter backwards.
       - --maxmemory-policy
       - volatile-lfu
     healthcheck:
@@ -67,9 +67,9 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
-    networks: [interna]
+    networks: [internal]
     restart: unless-stopped
-    # Usuario redis de la imagen: arranca sin root, así no necesita CHOWN/SETUID
+    # The image's redis user: starts without root, so it doesn't need CHOWN/SETUID
     user: "999:1000"
     read_only: true
     tmpfs:
@@ -81,13 +81,13 @@ services:
     pids_limit: 100
     mem_limit: 320m
 
-  # Histórico de licitaciones, órdenes de compra y compradores
+  # History of tenders, purchase orders and buyers
   postgres:
     image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
     environment:
       POSTGRES_USER: mp
       POSTGRES_DB: mercado_publico
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -95,7 +95,7 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
-    networks: [interna]
+    networks: [internal]
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -103,22 +103,28 @@ services:
     mem_limit: 1g
     shm_size: 128m
 
-  # Servicio de agentes (Python/FastAPI): análisis con Claude. Opcional (perfil "agentes").
-  # No recibe el ticket de Mercado Público ni credenciales de Redis/Postgres: solo los datos que le envía
-  # el backend. Sin puerto publicado: solo el backend lo alcanza, por la red "agentes".
-  agentes:
+  # Agents service (Python/FastAPI): AI tender analysis with the configured LLM provider. Optional
+  # (profile "agents"). It doesn't receive the Mercado Público ticket or Redis/Postgres credentials: only the
+  # data the backend sends it. No published port: only the backend reaches it, over the "agents" network.
+  agents:
     build: ./apps/agents
-    profiles: [agentes]
-    # Sin ":?" (se evaluaría aunque el perfil esté apagado). El servicio no arranca si AGENTES_TOKEN
-    # falta o tiene menos de 32 caracteres; sin ANTHROPIC_API_KEY cada análisis responde 503.
+    profiles: [agents]
+    # No ":?" (it would be evaluated even with the profile off). The service doesn't start if AGENTS_TOKEN
+    # is missing or shorter than 32 characters, or if the provider settings are incomplete.
     environment:
-      AGENTES_TOKEN: ${AGENTES_TOKEN:-}
+      AGENTS_TOKEN: ${AGENTS_TOKEN:-}
+      # anthropic | openai | deepseek | kimi | gemini | openai-compatible
+      AGENTS_PROVIDER: ${AGENTS_PROVIDER:-anthropic}
+      AGENTS_MODEL: ${AGENTS_MODEL:-}
+      AGENTS_API_KEY: ${AGENTS_API_KEY:-}
+      AGENTS_BASE_URL: ${AGENTS_BASE_URL:-}
+      AGENTS_OUTPUT_LANGUAGE: ${AGENTS_OUTPUT_LANGUAGE:-English}
+      # With anthropic, the key may come from ANTHROPIC_API_KEY instead of AGENTS_API_KEY
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      # AGENTES_MODELO: claude-opus-5-5
-      # AGENTES_ESFUERZO: medium
-    # "egreso" da salida a internet (la necesita para la API de Anthropic). No filtra destinos: para
-    # limitarla a api.anthropic.com usa un proxy de egreso (HTTPS_PROXY) o reglas de firewall del host.
-    networks: [agentes, egreso]
+      # AGENTS_EFFORT: medium
+    # "egress" gives internet access (needed for the provider API). It doesn't filter destinations: to
+    # restrict it to your provider's host use an egress proxy (HTTPS_PROXY) or host firewall rules.
+    networks: [agents, egress]
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -131,14 +137,14 @@ services:
     mem_limit: 384m
 
 networks:
-  publica: {}
-  # Sin salida a internet: Redis y Postgres solo son alcanzables desde el backend
-  interna:
+  public: {}
+  # No internet access: Redis and Postgres are reachable only from the backend
+  internal:
     internal: true
-  # Backend ↔ agentes, sin salida a internet
-  agentes:
+  # Backend ↔ agents, no internet access
+  agents:
     internal: true
-  egreso: {}
+  egress: {}
 
 volumes:
   pgdata: {}
