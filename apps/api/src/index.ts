@@ -35,6 +35,12 @@ const server = app.listen(cfg.PORT, () => {
   console.log(`API Mercado Público escuchando en http://localhost:${cfg.PORT}/api/v1  (modo ${cfg.MP_MOCK ? 'MOCK' : 'REAL'})`);
 });
 
+// Cortes de tiempo contra conexiones lentas (slowloris) que agotan sockets del servidor
+server.headersTimeout = 15_000;
+server.requestTimeout = 30_000;
+server.keepAliveTimeout = 5_000;
+server.maxHeadersCount = 100;
+
 for (const senal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(senal, () => server.close(() => process.exit(0)));
 }

@@ -157,4 +157,65 @@ describe('API', () => {
     const r = await request(app).get('/api/v1/openapi.json');
     expect(r.body.openapi).toBe('3.1.0');
   });
+
+  describe('endurecimiento ante inyecciones', () => {
+    it('rechaza RUT con caracteres extraños aunque el dígito verificador cuadre', async () => {
+      for (const rut of ['<script>76123456-0', "76123456-0' OR 1=1--", '76.123.456-0;DROP']) {
+        const r = await request(app).get(`/api/v1/proveedores/${encodeURIComponent(rut)}`);
+        expect(r.status).toBe(400);
+        expect(JSON.stringify(r.body)).not.toContain('<script>');
+      }
+    });
+
+    it('rechaza payloads de inyección en códigos y filtros', async () => {
+      const payloads = ["1' OR '1'='1", '<img src=x onerror=alert(1)>', '../../etc/passwd', '{"$gt":""}'];
+      for (const p of payloads) {
+        const e = encodeURIComponent(p);
+        expect((await request(app).get(`/api/v1/licitaciones/${e}`)).status).toBe(400);
+        expect((await request(app).get(`/api/v1/licitaciones?organismo=${e}`)).status).toBe(400);
+      }
+      // parámetros duplicados o anidados (HPP / inyección de objetos)
+      expect((await request(app).get('/api/v1/licitaciones?q=a&q=b')).status).toBe(400);
+      // Express 5 no convierte 'organismo[$ne]' en objeto: queda como clave desconocida y se descarta
+      const anidado = await request(app).get('/api/v1/licitaciones?estado=todos&organismo[$ne]=1&porPagina=1');
+      const normal = await request(app).get('/api/v1/licitaciones?estado=todos&porPagina=1');
+      expect(anidado.status).toBe(200);
+      expect(anidado.body.total).toBe(normal.body.total);
+    });
+
+    it('una URL mal codificada devuelve 400, no 500', async () => {
+      const r = await request(app).get('/api/v1/licitaciones/%E0%A4%A');
+      expect(r.status).toBe(400);
+    });
+
+    it('solo acepta métodos de lectura', async () => {
+      const r = await request(app).post('/api/v1/licitaciones').send({ a: 1 });
+      expect(r.status).toBe(405);
+      expect(r.headers.allow).toContain('GET');
+    });
+
+    it('envía Permissions-Policy y no expone tecnología', async () => {
+      const r = await request(app).get('/api/v1/salud');
+      expect(r.headers['permissions-policy']).toContain('camera=()');
+      expect(r.headers['x-powered-by']).toBeUndefined();
+      expect(r.headers['x-content-type-options']).toBe('nosniff');
+    });
+
+    it('bloquea la fuerza bruta sobre el token de admin', async () => {
+      const token = 'y'.repeat(32);
+      const a = crearApp({ servicio: new ServicioMercadoPublico(fuente), modoMock: true, tokenAdmin: token });
+      for (let i = 0; i < 10; i++) {
+        expect((await request(a).get('/api/v1/estado').set('Authorization', `Bearer intento${i}`)).status).toBe(200);
+      }
+      const bloqueado = await request(a).get('/api/v1/estado').set('Authorization', `Bearer ${token}`);
+      expect(bloqueado.status).toBe(429);
+    });
+
+    it('ignora cabeceras Authorization malformadas', async () => {
+      const token = 'z'.repeat(32);
+      const a = crearApp({ servicio: new ServicioMercadoPublico(fuente), modoMock: true, tokenAdmin: token });
+      const r = await request(a).get('/api/v1/estado').set('Authorization', token);
+      expect(r.body.cache).toBeUndefined();
+    });
+  });
 });

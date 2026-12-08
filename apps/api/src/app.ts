@@ -68,6 +68,9 @@ const QueryCompradores = z.object(paginacion);
 
 // Códigos tipo '1509-5-L114', '2097-241-SE14', '1057480-12-LE25'
 const CodigoParam = z.string().regex(/^[A-Za-z0-9-]{3,40}$/, 'Código con formato inválido');
+// RUT con o sin puntos y guion ('76.123.456-7', '761234567'). Se valida el formato ANTES del dígito
+// verificador: limpiarRut descarta cualquier carácter extraño y dejaría pasar '<script>76123456-7'.
+const RutParam = /^\d{1,2}\.?\d{3}\.?\d{3}-?[\dkK]$/;
 
 class ErrorHttp extends Error {
   constructor(readonly status: number, mensaje: string, readonly detalles?: unknown) {
@@ -83,8 +86,9 @@ const sha256 = (s: string) => createHash('sha256').update(s).digest();
  */
 function esAdmin(req: Request, token?: string): boolean {
   if (!token) return false;
-  const recibido = (req.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
-  return timingSafeEqual(sha256(recibido), sha256(token));
+  const m = /^Bearer ([!-~]{1,512})$/i.exec(req.get('authorization') ?? '');
+  if (!m) return false;
+  return timingSafeEqual(sha256(m[1]!), sha256(token));
 }
 
 function parsear<S extends z.ZodTypeAny>(esquema: S, datos: unknown): z.output<S> {
@@ -129,9 +133,20 @@ export function crearApp(o: OpcionesApp) {
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     }),
   );
+  // La app no usa cámara, micrófono, geolocalización ni pagos: se bloquean por si se inyectara código
+  app.use((_req, res, next) => {
+    res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()');
+    next();
+  });
   app.use(compression());
 
   const api = express.Router();
+  // API de solo lectura: cualquier otro método se rechaza antes de llegar a las rutas
+  api.use((req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+    res.set('Allow', 'GET, HEAD, OPTIONS');
+    next(new ErrorHttp(405, 'Método no permitido'));
+  });
   api.use(
     cors({
       // Lista blanca estricta: sin orígenes configurados no se habilita CORS para nadie.
@@ -172,7 +187,19 @@ export function crearApp(o: OpcionesApp) {
     res.json({ ok: true, modo: o.modoMock ? 'mock' : 'real', hoy: hoyEnChile() });
   });
 
-  api.get('/estado', (req, res) => {
+  // Intentos fallidos de token de admin por IP: frena la fuerza bruta sobre ADMIN_TOKEN
+  const limiteAdmin = rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 10,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    skipSuccessfulRequests: true,
+    // Solo cuenta si se envió Authorization y no resultó válido
+    requestWasSuccessful: (req) => !req.get('authorization') || esAdmin(req, o.tokenAdmin),
+    message: { error: 'Demasiados intentos de autenticación. Intenta más tarde.' },
+  });
+
+  api.get('/estado', limiteAdmin, (req, res) => {
     res.set('Cache-Control', 'no-store');
     const modo = o.modoMock ? 'mock' : 'real';
     const estado = servicio.estado();
@@ -219,7 +246,7 @@ export function crearApp(o: OpcionesApp) {
 
   api.get('/proveedores/:rut', async (req, res) => {
     const rut = String(req.params.rut);
-    if (!validarRut(rut)) throw new ErrorHttp(400, 'RUT inválido. Revisa el dígito verificador.');
+    if (!RutParam.test(rut) || !validarRut(rut)) throw new ErrorHttp(400, 'RUT inválido. Revisa el dígito verificador.');
     const { valor, desdeCache, actualizado } = await servicio.proveedor(rut);
     if (!valor) throw new ErrorHttp(404, 'El RUT no está registrado como proveedor en Mercado Público');
     cacheHttp(res, 3600, desdeCache, actualizado);
@@ -269,6 +296,12 @@ export function crearApp(o: OpcionesApp) {
       res.status(status).json({
         error: status === 502 ? 'Mercado Público no respondió correctamente. Intenta nuevamente en unos minutos.' : 'La consulta no pudo procesarse.',
       });
+      return;
+    }
+    // Errores 4xx de Express/body-parser (p. ej. URL mal codificada '%E0%A4%A'): no son fallos del servidor
+    const st = (err as { status?: unknown; statusCode?: unknown })?.status ?? (err as { statusCode?: unknown })?.statusCode;
+    if (typeof st === 'number' && st >= 400 && st < 500) {
+      res.status(st).json({ error: 'Petición inválida' });
       return;
     }
     console.error(err);
