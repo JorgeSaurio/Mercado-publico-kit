@@ -125,6 +125,56 @@ describe('MercadoPublicoClient', () => {
     expect(await b.sincronizarCuota()).toMatchObject({ limite: 3, restantes: 0 });
   });
 
+  it('abre el circuito tras caídas seguidas y deja de gastar cuota', async () => {
+    const fetchMock = vi.fn(async () => ok({ error: 'caída' }, 503));
+    const c = crear(fetchMock as any, { reintentos: 0, circuito: { fallos: 3, pausaMs: 60_000 } });
+    for (let i = 0; i < 3; i++) await expect(c.licitacionesActivas()).rejects.toMatchObject({ status: 503 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // circuito abierto: falla al instante, sin llamar a la API ni gastar cuota
+    await expect(c.licitacionesActivas()).rejects.toThrow(/no está respondiendo/);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(c.estadoCuota().usadas).toBe(3);
+  });
+
+  it('el circuito corta también los reintentos en curso', async () => {
+    const fetchMock = vi.fn(async () => ok({ error: 'caída' }, 503));
+    const c = crear(fetchMock as any, { reintentos: 3, circuito: { fallos: 2, pausaMs: 60_000 } });
+    await expect(c.licitacionesActivas()).rejects.toThrow(/no está respondiendo/);
+    expect(fetchMock).toHaveBeenCalledTimes(2); // sin circuito habrían sido 4
+  });
+
+  it('un error de la consulta (4xx) no abre el circuito', async () => {
+    let n = 0;
+    const c = crear((async () => (++n <= 5 ? ok({ Codigo: 400, Mensaje: 'Parámetro inválido' }, 400) : ok(listado([])))) as any, {
+      circuito: { fallos: 2 },
+    });
+    for (let i = 0; i < 5; i++) await expect(c.licitacionesActivas()).rejects.toBeInstanceOf(MercadoPublicoError);
+    await expect(c.licitacionesActivas()).resolves.toMatchObject({ Listado: [] });
+  });
+
+  it('rechaza al instante cuando la cola está llena', async () => {
+    let soltar!: () => void;
+    const bloqueo = new Promise<void>((r) => (soltar = r));
+    const fetchMock = vi.fn(async () => {
+      await bloqueo;
+      return ok(listado([]));
+    });
+    const c = crear(fetchMock as any, { maxCola: 2 });
+    const p1 = c.licitacionesActivas();
+    const p2 = c.licitacionesActivas();
+    await expect(c.licitacionesActivas()).rejects.toMatchObject({ status: 503 });
+    soltar();
+    await Promise.all([p1, p2]);
+    await expect(c.licitacionesActivas()).resolves.toBeDefined(); // la cola se vació
+  });
+
+  it('el error de RUT inválido no incluye el RUT', async () => {
+    const c = crear((async () => ok({})) as any);
+    const e = await c.buscarProveedor('12.345.678-0').catch((x) => x);
+    expect(e).toBeInstanceOf(MercadoPublicoError);
+    expect(e.message).not.toContain('12.345.678');
+  });
+
   it('si el almacén pierde la clave, lo gastado localmente sigue contando', async () => {
     let total = 0;
     const almacenCuota = { incrementar: async () => ++total, leer: async () => total };

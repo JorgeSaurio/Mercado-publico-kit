@@ -32,6 +32,13 @@ export interface OpcionesCliente {
    * ticket no superen juntas el límite diario. Si falla, el cliente sigue con su contador local.
    */
   almacenCuota?: AlmacenCuota;
+  /** Máximo de peticiones esperando en la cola; las siguientes fallan al instante (503). Por defecto 50. */
+  maxCola?: number;
+  /**
+   * Circuit breaker: tras `fallos` caídas seguidas de la API (red, timeout, 5xx), deja de llamarla
+   * durante `pausaMs` y responde 503 sin gastar cuota. Por defecto 5 fallos y 30 s.
+   */
+  circuito?: { fallos?: number; pausaMs?: number };
 }
 
 /** Contador diario compartido entre procesos. `dia` es 'YYYY-MM-DD' en hora de Chile. */
@@ -68,7 +75,14 @@ export class MercadoPublicoClient {
   private readonly onPeticion?: OpcionesCliente['onPeticion'];
   private readonly almacenCuota?: AlmacenCuota;
 
+  private readonly maxCola: number;
+  private readonly umbralCircuito: number;
+  private readonly pausaCircuitoMs: number;
+
   private cola: Promise<unknown> = Promise.resolve();
+  private pendientes = 0;
+  private fallosSeguidos = 0;
+  private circuitoHasta = 0;
   private ultimaPeticion = 0;
   private cuota = { dia: hoyEnChile(), usadas: 0 };
 
@@ -85,6 +99,9 @@ export class MercadoPublicoClient {
     this.fetchImpl = opciones.fetch ?? globalThis.fetch.bind(globalThis);
     this.onPeticion = opciones.onPeticion;
     this.almacenCuota = opciones.almacenCuota;
+    this.maxCola = opciones.maxCola ?? 50;
+    this.umbralCircuito = opciones.circuito?.fallos ?? 5;
+    this.pausaCircuitoMs = opciones.circuito?.pausaMs ?? 30_000;
   }
 
   // ─── Licitaciones ────────────────────────────────────────────────
@@ -129,7 +146,8 @@ export class MercadoPublicoClient {
    * se envía con puntos y guion como exige la API). Devuelve null si no está registrado.
    */
   async buscarProveedor(rut: string): Promise<Empresa | null> {
-    if (!validarRut(rut)) throw new MercadoPublicoError(`RUT inválido: ${rut}`, { status: 400 });
+    // Sin el RUT en el mensaje: puede ser de una persona natural y los mensajes llegan a los logs
+    if (!validarRut(rut)) throw new MercadoPublicoError('RUT inválido', { status: 400 });
     const r = await this.get<RespuestaEmpresas>('Empresas/BuscarProveedor', {
       rutempresaproveedor: formatearRut(rut).toLowerCase(),
     });
@@ -215,19 +233,51 @@ export class MercadoPublicoClient {
 
   /** Encola la petición para que nunca haya dos en vuelo al mismo tiempo. */
   private get<T>(ruta: string, params: Record<string, string>): Promise<T> {
-    const tarea = this.cola.then(() => this.ejecutarConReintentos<T>(ruta, params));
+    // Tope de cola: con la API lenta, cada petición puede ocupar minutos; sin tope la cola crece
+    // sin límite y sigue gastando cuota aunque los usuarios ya se hayan ido.
+    if (this.pendientes >= this.maxCola) {
+      return Promise.reject(
+        new MercadoPublicoError('Hay demasiadas consultas en espera a Mercado Público. Intenta en unos segundos.', { status: 503 }),
+      );
+    }
+    this.pendientes++;
+    const tarea = this.cola
+      .then(() => this.ejecutarConReintentos<T>(ruta, params))
+      .finally(() => this.pendientes--);
     // La cola sigue aunque esta tarea falle
     this.cola = tarea.catch(() => undefined);
     return tarea;
   }
 
+  /** Falla de la API en sí (red, timeout, 5xx), no de la consulta: es lo que cuenta para el circuito. */
+  private static esCaida(e: unknown) {
+    return e instanceof MercadoPublicoError && e.reintentable && (e.status === undefined || e.status >= 500);
+  }
+
+  private circuitoAbierto() {
+    return Date.now() < this.circuitoHasta;
+  }
+
   private async ejecutarConReintentos<T>(ruta: string, params: Record<string, string>): Promise<T> {
     let ultimoError: unknown;
     for (let intento = 0; intento <= this.reintentos; intento++) {
+      // Circuito abierto: la API viene fallando; no se llama (ni se gasta cuota) durante la pausa
+      if (this.circuitoAbierto()) {
+        throw new MercadoPublicoError('Mercado Público no está respondiendo. Intenta nuevamente en unos minutos.', {
+          status: 503,
+          cause: ultimoError,
+        });
+      }
       try {
-        return await this.ejecutar<T>(ruta, params, intento);
+        const r = await this.ejecutar<T>(ruta, params, intento);
+        this.fallosSeguidos = 0;
+        return r;
       } catch (e) {
         ultimoError = e;
+        if (MercadoPublicoClient.esCaida(e) && ++this.fallosSeguidos >= this.umbralCircuito) {
+          this.circuitoHasta = Date.now() + this.pausaCircuitoMs;
+          this.fallosSeguidos = 0;
+        }
         const reintentable = e instanceof MercadoPublicoError && e.reintentable;
         if (!reintentable || intento === this.reintentos) throw e;
         // backoff exponencial con jitter: ~0.5s, 1s, 2s…

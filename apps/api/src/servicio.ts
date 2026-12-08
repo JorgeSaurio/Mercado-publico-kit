@@ -50,6 +50,31 @@ export interface FiltrosBusqueda<E extends string> {
 /** Normaliza texto para búsquedas sin tildes ni mayúsculas. */
 const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
+/** Comparador en español reutilizable (crear uno por comparación, como hace localeCompare, es caro). */
+const colador = new Intl.Collator('es');
+
+/** Máximo de términos de búsqueda que se evalúan (el resto se ignora): acota la CPU por petición. */
+const MAX_TERMINOS = 8;
+const terminosDe = (q: string) => [...new Set(norm(q).split(/\s+/).filter(Boolean))].slice(0, MAX_TERMINOS);
+
+/**
+ * Texto normalizado de cada lista, calculado una sola vez por lista cacheada (no en cada petición):
+ * con 20.000 licitaciones, normalizar todo en cada búsqueda bloqueaba el event loop ~60 ms.
+ * WeakMap: se libera solo cuando la lista sale de la caché.
+ */
+const textosNormalizados = new WeakMap<object, string[]>();
+function filtrarPorTexto<T>(items: T[], q: string, texto: (item: T) => string): T[] {
+  const terminos = terminosDe(q);
+  if (!terminos.length) return items;
+  let textos = textosNormalizados.get(items);
+  if (!textos) {
+    textos = items.map((i) => norm(texto(i)));
+    textosNormalizados.set(items, textos);
+  }
+  const t = textos;
+  return items.filter((_, i) => terminos.every((termino) => t[i]!.includes(termino)));
+}
+
 function paginar<T>(items: T[], pagina: number, porPagina: number) {
   const inicio = (pagina - 1) * porPagina;
   return items.slice(inicio, inicio + porPagina);
@@ -120,9 +145,10 @@ export class ServicioMercadoPublico {
 
   async buscarLicitaciones(f: FiltrosBusqueda<EstadoLicitacion>): Promise<Pagina<LicitacionResumen>> {
     const soloActivas = f.estado === 'activas' && !f.fecha && !f.organismo && !f.proveedor;
+    // Sin fecha = hoy: misma clave que fecha=<hoy>, para no pagar dos veces la misma consulta
     const clave = soloActivas
       ? 'lic:activas'
-      : `lic:${f.fecha ?? 'hoy'}:${f.estado ?? ''}:${f.organismo ?? ''}:${f.proveedor ?? ''}`;
+      : `lic:${f.fecha ?? hoyEnChile()}:${f.estado ?? ''}:${f.organismo ?? ''}:${f.proveedor ?? ''}`;
     const ttl = soloActivas ? TTL.activas : this.ttlLista(f.fecha);
 
     const { valor, desdeCache, actualizado } = await this.cache.obtener(clave, ttl, async () => {
@@ -138,25 +164,21 @@ export class ServicioMercadoPublico {
       return r;
     });
 
-    let items: LicitacionResumen[] = (valor.Listado ?? []).map((l) => ({
+    // Se filtra sobre la lista cacheada (misma referencia entre peticiones) y se enriquece después
+    const base = f.q ? filtrarPorTexto(valor.Listado ?? [], f.q, (l) => `${l.CodigoExterno} ${l.Nombre}`) : (valor.Listado ?? []);
+    const items: LicitacionResumen[] = base.map((l) => ({
       ...l,
       EstadoNombre: CODIGOS_ESTADO_LICITACION[l.CodigoEstado] ?? `Estado ${l.CodigoEstado}`,
     }));
 
-    if (f.q) {
-      const terminos = norm(f.q).split(/\s+/).filter(Boolean);
-      items = items.filter((l) => {
-        const texto = norm(`${l.CodigoExterno} ${l.Nombre}`);
-        return terminos.every((t) => texto.includes(t));
-      });
-    }
-
     const orden = f.orden ?? 'cierre_asc';
     items.sort((a, b) => {
-      if (orden === 'nombre') return a.Nombre.localeCompare(b.Nombre, 'es');
+      if (orden === 'nombre') return colador.compare(a.Nombre, b.Nombre);
+      // Fechas ISO: la comparación directa de texto ordena bien y es mucho más barata que localeCompare
       const ca = a.FechaCierre ?? '9999';
       const cb = b.FechaCierre ?? '9999';
-      return orden === 'cierre_asc' ? ca.localeCompare(cb) : cb.localeCompare(ca);
+      const c = ca < cb ? -1 : ca > cb ? 1 : 0;
+      return orden === 'cierre_asc' ? c : -c;
     });
 
     return {
@@ -183,7 +205,7 @@ export class ServicioMercadoPublico {
   // ─── Órdenes de compra ───────────────────────────────────────────
 
   async buscarOrdenes(f: FiltrosBusqueda<EstadoOrdenCompra>): Promise<Pagina<OrdenCompraResumen>> {
-    const clave = `oc:${f.fecha ?? 'hoy'}:${f.estado ?? ''}:${f.organismo ?? ''}:${f.proveedor ?? ''}`;
+    const clave = `oc:${f.fecha ?? hoyEnChile()}:${f.estado ?? ''}:${f.organismo ?? ''}:${f.proveedor ?? ''}`;
     const { valor, desdeCache, actualizado } = await this.cache.obtener(clave, this.ttlLista(f.fecha), async () => {
       const r = await this.fuente.listarOrdenesCompra({
         fecha: f.fecha,
@@ -195,15 +217,12 @@ export class ServicioMercadoPublico {
       return r;
     });
 
-    let items: OrdenCompraResumen[] = (valor.Listado ?? []).map((o) => ({
+    const base = f.q ? filtrarPorTexto(valor.Listado ?? [], f.q, (o) => `${o.Codigo} ${o.Nombre}`) : (valor.Listado ?? []);
+    const items: OrdenCompraResumen[] = base.map((o) => ({
       ...o,
       EstadoNombre: CODIGOS_ESTADO_OC[o.CodigoEstado] ?? `Estado ${o.CodigoEstado}`,
     }));
-    if (f.q) {
-      const terminos = norm(f.q).split(/\s+/).filter(Boolean);
-      items = items.filter((o) => terminos.every((t) => norm(`${o.Codigo} ${o.Nombre}`).includes(t)));
-    }
-    if (f.orden === 'nombre') items.sort((a, b) => a.Nombre.localeCompare(b.Nombre, 'es'));
+    if (f.orden === 'nombre') items.sort((a, b) => colador.compare(a.Nombre, b.Nombre));
 
     return {
       total: items.length,
@@ -238,12 +257,9 @@ export class ServicioMercadoPublico {
       this.persistir((repo) => repo.guardarCompradores(r));
       return r;
     });
-    let items = valor;
-    if (q) {
-      const terminos = norm(q).split(/\s+/).filter(Boolean);
-      items = items.filter((c) => terminos.every((t) => norm(`${c.CodigoEmpresa} ${c.NombreEmpresa}`).includes(t)));
-    }
-    items = [...items].sort((a, b) => a.NombreEmpresa.localeCompare(b.NombreEmpresa, 'es'));
+    const items = (q ? filtrarPorTexto(valor, q, (c) => `${c.CodigoEmpresa} ${c.NombreEmpresa}`) : [...valor]).sort((a, b) =>
+      colador.compare(a.NombreEmpresa, b.NombreEmpresa),
+    );
     return {
       total: items.length,
       pagina,

@@ -155,7 +155,11 @@ TEST_REDIS_URL=redis://localhost:6379/15 TEST_DATABASE_URL=postgres://mp:mp_dev@
 | `CORS_ORIGINS` | `http://localhost:5173,…` | Orígenes permitidos, separados por coma |
 | `MP_DAILY_LIMIT` | `9500` | Freno de cuota diaria (el máximo oficial es 10.000) |
 | `MP_MIN_INTERVAL_MS` | `250` | Pausa entre llamadas a la API oficial |
-| `CLIENT_RATE_LIMIT_PER_MIN` | `120` | Peticiones por minuto por IP hacia tu backend |
+| `CLIENT_RATE_LIMIT_PER_MIN` | `120` | Peticiones por minuto por IP (IPv6: por subred /56) hacia tu backend |
+| `CLIENT_MISS_LIMIT_PER_HOUR` | `150` | Consultas nuevas (no cacheadas) por IP y hora |
+| `CLIENT_MISS_GLOBAL_PER_HOUR` | 15 % de `MP_DAILY_LIMIT` | Consultas nuevas por hora sumando a todos los clientes |
+| `CACHE_MEMORIA_MAX_CHARS` | `15000000` | Tope de la caché en memoria (caracteres de JSON) |
+| `HISTORICO_RETENCION_DIAS` | `730` | Días que se conserva el histórico desde su última actualización |
 | `WEB_DIST` | — | Carpeta del build web para servirlo desde el backend |
 | `TRUST_PROXY` | — | Ponlo en `1` si estás detrás de un proxy/balanceador |
 | `REDIS_URL` | — | Redis para caché, rate limits y cuota compartidos entre instancias |

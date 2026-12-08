@@ -19,6 +19,8 @@ const Esquema = z.object({
   CLIENT_RATE_LIMIT_PER_MIN: z.coerce.number().int().positive().default(120),
   /** Consultas nuevas (no cacheadas) por IP y hora: evita que un cliente agote la cuota diaria. */
   CLIENT_MISS_LIMIT_PER_HOUR: z.coerce.number().int().positive().default(150),
+  /** Consultas nuevas por hora sumando a todos los clientes. Por defecto, 15 % del límite diario. */
+  CLIENT_MISS_GLOBAL_PER_HOUR: z.coerce.number().int().positive().optional(),
   /** Carpeta con el build del frontend para servirlo desde el mismo backend (opcional). */
   WEB_DIST: z.string().optional(),
   /** Número de proxies, IP o subred de confianza. 'true' (confiar en todos) permite falsificar la IP del cliente. */

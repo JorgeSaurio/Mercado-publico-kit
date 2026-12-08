@@ -58,6 +58,7 @@ const app = crearApp({
   corsOrigins: cfg.CORS_ORIGINS,
   rateLimitPorMinuto: cfg.CLIENT_RATE_LIMIT_PER_MIN,
   limiteConsultasNuevasPorHora: cfg.CLIENT_MISS_LIMIT_PER_HOUR,
+  limiteConsultasNuevasGlobalPorHora: cfg.CLIENT_MISS_GLOBAL_PER_HOUR ?? Math.max(1, Math.round(cfg.MP_DAILY_LIMIT * 0.15)),
   webDist: cfg.WEB_DIST,
   trustProxy: cfg.TRUST_PROXY,
   modoMock: cfg.MP_MOCK,

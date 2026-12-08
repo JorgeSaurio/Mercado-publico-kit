@@ -284,7 +284,7 @@ export function crearFuenteMock(): FuenteDatos {
     buscarProveedor: async (rut) => {
       if (!validarRut(rut)) {
         const { MercadoPublicoError } = await import('@mp/sdk');
-        throw new MercadoPublicoError(`RUT inválido: ${rut}`, { status: 400 });
+        throw new MercadoPublicoError('RUT inválido', { status: 400 });
       }
       const p = PROVEEDORES.find((x) => limpiarRut(x.Rut) === limpiarRut(rut));
       return contar(p ? { CodigoEmpresa: p.Codigo, NombreEmpresa: p.Nombre } : null);

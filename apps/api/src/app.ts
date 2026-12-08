@@ -24,6 +24,8 @@ export interface OpcionesApp {
   rateLimitPorMinuto?: number;
   /** Consultas que NO salen de caché permitidas por IP y hora (protege la cuota diaria del ticket). */
   limiteConsultasNuevasPorHora?: number;
+  /** Consultas que NO salen de caché permitidas por hora sumando a TODOS los clientes. */
+  limiteConsultasNuevasGlobalPorHora?: number;
   webDist?: string;
   trustProxy?: string;
   modoMock?: boolean;
@@ -36,12 +38,17 @@ export interface OpcionesApp {
   crearStoreRateLimit?: (prefijo: string) => Store;
 }
 
+/** Inicio de los datos disponibles en la API de Mercado Público. */
+const FECHA_MINIMA = '2007-01-01';
+
 // ─── Esquemas de validación ───────────────────────────────────────
 
 const fecha = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'Usa el formato YYYY-MM-DD')
   .refine(fechaValida, 'Fecha inexistente')
+  // Antes no hay datos en la API: consultar gastaría cuota en una lista vacía garantizada
+  .refine((f) => f >= FECHA_MINIMA, `La fecha no puede ser anterior a ${FECHA_MINIMA}`)
   .refine((f) => f <= hoyEnChile(), 'La fecha no puede ser futura')
   .optional();
 const codigoNum = z.string().regex(/^\d{1,10}$/, 'Debe ser un código numérico').optional();
@@ -120,6 +127,8 @@ export function crearApp(o: OpcionesApp) {
     rateLimit({
       standardHeaders: 'draft-7',
       legacyHeaders: false,
+      // IPv6: un cliente controla al menos un /64 (normalmente un /56); se limita la subred entera
+      ipv6Subnet: 56,
       ...(o.crearStoreRateLimit ? { store: o.crearStoreRateLimit(prefijo) } : {}),
       ...opciones,
     });
@@ -182,13 +191,29 @@ export function crearApp(o: OpcionesApp) {
    * Límite por COSTO: solo cuentan las respuestas que no salieron de caché (las que gastan cuota
    * del ticket). Evita que un cliente agote las 10.000 peticiones diarias variando fecha/organismo/código.
    */
+  // "exitosa" = no costó cuota (hit de caché o rechazada por validación antes de llegar a la API)
+  const noCostoCuota = (_req: Request, res: Response) => res.getHeader('X-Cache') === 'HIT' || res.statusCode === 400;
   const limiteCosto = limitador('costo', {
     windowMs: 60 * 60_000,
     limit: o.limiteConsultasNuevasPorHora ?? 150,
     skipSuccessfulRequests: true,
-    // "exitosa" = no costó cuota (hit de caché o rechazada por validación antes de llegar a la API)
-    requestWasSuccessful: (_req, res) => res.getHeader('X-Cache') === 'HIT' || res.statusCode === 400,
+    requestWasSuccessful: noCostoCuota,
     message: { error: 'Has hecho demasiadas consultas nuevas en la última hora. Intenta más tarde.' },
+  });
+
+  /**
+   * Presupuesto GLOBAL de consultas nuevas por hora, sumando a todos los clientes: aunque alguien
+   * reparta la carga entre muchas IP (botnet, varios /56 IPv6), no puede agotar la cuota del día
+   * en una hora. Sin cabeceras RateLimit: no se publica cuánto le queda al servicio.
+   */
+  const limiteCostoGlobal = limitador('costo-global', {
+    windowMs: 60 * 60_000,
+    limit: o.limiteConsultasNuevasGlobalPorHora ?? 1_425,
+    keyGenerator: () => 'global',
+    standardHeaders: false,
+    skipSuccessfulRequests: true,
+    requestWasSuccessful: noCostoCuota,
+    message: { error: 'El servicio alcanzó su límite de consultas nuevas de esta hora. Intenta más tarde.' },
   });
 
   // ─── Rutas ───────────────────────────────────────────────────────
@@ -220,7 +245,7 @@ export function crearApp(o: OpcionesApp) {
     res.json({ modo, cuota: { porcentaje: Math.min(100, Math.round((usadas / limite) * 100)) } });
   });
 
-  api.use(['/licitaciones', '/ordenes-compra', '/proveedores'], limiteCosto);
+  api.use(['/licitaciones', '/ordenes-compra', '/proveedores'], limiteCosto, limiteCostoGlobal);
 
   api.get('/licitaciones', async (req, res) => {
     const q = parsear(QueryLicitaciones, req.query);
@@ -232,8 +257,9 @@ export function crearApp(o: OpcionesApp) {
   api.get('/licitaciones/:codigo', async (req, res) => {
     const codigo = parsear(CodigoParam, req.params.codigo);
     const { valor, desdeCache, actualizado } = await servicio.licitacion(codigo);
-    if (!valor) throw new ErrorHttp(404, `No se encontró la licitación ${codigo}`);
+    // Antes del 404: un 404 servido desde caché no debe contar como consulta nueva (limiteCosto)
     cacheHttp(res, 300, desdeCache, actualizado);
+    if (!valor) throw new ErrorHttp(404, `No se encontró la licitación ${codigo}`);
     res.json(valor);
   });
 
@@ -247,8 +273,9 @@ export function crearApp(o: OpcionesApp) {
   api.get('/ordenes-compra/:codigo', async (req, res) => {
     const codigo = parsear(CodigoParam, req.params.codigo);
     const { valor, desdeCache, actualizado } = await servicio.ordenCompra(codigo);
-    if (!valor) throw new ErrorHttp(404, `No se encontró la orden de compra ${codigo}`);
+    // Antes del 404: un 404 servido desde caché no debe contar como consulta nueva (limiteCosto)
     cacheHttp(res, 300, desdeCache, actualizado);
+    if (!valor) throw new ErrorHttp(404, `No se encontró la orden de compra ${codigo}`);
     res.json(valor);
   });
 
@@ -256,8 +283,9 @@ export function crearApp(o: OpcionesApp) {
     const rut = String(req.params.rut);
     if (!RutParam.test(rut) || !validarRut(rut)) throw new ErrorHttp(400, 'RUT inválido. Revisa el dígito verificador.');
     const { valor, desdeCache, actualizado } = await servicio.proveedor(rut);
-    if (!valor) throw new ErrorHttp(404, 'El RUT no está registrado como proveedor en Mercado Público');
+    // Antes del 404: un 404 servido desde caché no debe contar como consulta nueva (limiteCosto)
     cacheHttp(res, 3600, desdeCache, actualizado);
+    if (!valor) throw new ErrorHttp(404, 'El RUT no está registrado como proveedor en Mercado Público');
     res.json(valor);
   });
 

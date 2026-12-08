@@ -130,6 +130,11 @@ export interface OpcionesCacheRedis {
   log?: (mensaje: string) => void;
   /** Breaker compartido con rate limits y cuota (por defecto, uno propio de 15 s). */
   circuito?: CircuitoRedis;
+  /**
+   * Segundos (en ms) que cada instancia guarda localmente lo leído de Redis. 0 = sin L1.
+   * Por defecto 30 s: los datos pueden llegar hasta 30 s más tarde a otra instancia.
+   */
+  l1Ms?: number;
 }
 
 const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -149,6 +154,8 @@ export class CacheRedis implements Cache {
   private readonly respaldo: Cache;
   private readonly log: (m: string) => void;
   private readonly circuito: CircuitoRedis;
+  private readonly l1Ms: number;
+  private readonly l1: CacheMemoria;
   private enVuelo = new Map<string, Promise<ResultadoCache<unknown>>>();
   private disponible = true;
 
@@ -160,6 +167,8 @@ export class CacheRedis implements Cache {
     this.respaldo = o.respaldo ?? new CacheMemoria(200, 5_000_000);
     this.log = o.log ?? ((m) => console.warn(m));
     this.circuito = o.circuito ?? new CircuitoRedis(redis);
+    this.l1Ms = o.l1Ms ?? 30_000;
+    this.l1 = new CacheMemoria(200, 10_000_000);
   }
 
   private k(clave: string) {
@@ -194,6 +203,18 @@ export class CacheRedis implements Cache {
       if (!redisListo(this.redis)) this.fallo('desconectado', new Error(this.redis.status));
       return this.respaldo.obtener(clave, ttlMs, cargar);
     }
+    // L1 local de pocos segundos delante de Redis: evita GET + JSON.parse de listas de varios MB en
+    // cada petición y mantiene la misma referencia del valor (permite memorizar cálculos sobre él).
+    if (this.l1Ms > 0) {
+      const r = await this.l1.obtener(clave, Math.min(ttlMs, this.l1Ms), () => this.obtenerCompartido(clave, ttlMs, cargar));
+      if (!r.desdeCache) return r.valor;
+      this.contar('aciertos');
+      return { ...r.valor, desdeCache: true };
+    }
+    return this.obtenerCompartido(clave, ttlMs, cargar);
+  }
+
+  private async obtenerCompartido<T>(clave: string, ttlMs: number, cargar: () => Promise<T>): Promise<ResultadoCache<T>> {
     let guardado: { valor: T; creado: number } | null;
     try {
       guardado = await this.leer<T>(clave);
@@ -285,6 +306,7 @@ export class CacheRedis implements Cache {
 
   async limpiar() {
     await this.respaldo.limpiar();
+    await this.l1.limpiar();
     let cursor = '0';
     do {
       const [sig, claves] = await this.redis.scan(cursor, 'MATCH', `${this.prefijo}*`, 'COUNT', 500);
