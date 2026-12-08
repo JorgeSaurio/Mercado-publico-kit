@@ -28,7 +28,7 @@ The official API has restrictions that make calling it directly from a browser o
 
 ## Quick start
 
-Requirements: **Node.js 20+**.
+Requirements: **Node.js 24.22.3+** (Capacitor 9 needs Node 24).
 
 ```bash
 npm install

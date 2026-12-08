@@ -18,7 +18,7 @@ updates:
         update-types: [major, minor, patch]
     # These majors are deferred on purpose: they are migrated in a planned branch, not via Dependabot.
     ignore:
-      # Types aligned with the runtime (Node 22 in Dockerfile and CI): bump only together with Node
+      # Types aligned with the runtime (Node 24 in Dockerfile and CI): bump only together with Node
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
       - dependency-name: "react"
@@ -28,9 +28,6 @@ updates:
       - dependency-name: "@types/react*"
         update-types: ["version-update:semver-major"]
       - dependency-name: "typescript"
-        update-types: ["version-update:semver-major"]
-      # Capacitor 9's CLI requires Node >= 24: bump only together with Node
-      - dependency-name: "@capacitor/*"
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
@@ -57,7 +54,7 @@ updates:
         patterns: ["*"]
         update-types: [major, minor, patch]
     ignore:
-      # Node 22 also in CI and package.json: bump only together with them
+      # Node 24 also in CI and package.json engines: bump only together with them
       - dependency-name: "node"
         update-types: ["version-update:semver-major"]
 
