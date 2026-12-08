@@ -378,6 +378,10 @@ svg { flex-shrink: 0; }
 
 .panel { background: var(--superficie); border: 1px solid var(--regla); border-radius: var(--radio); padding: 1.1rem 1.25rem; margin-bottom: 1rem; }
 .panel h2 { font-size: 0.78rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--sutil); margin-bottom: 0.9rem; }
+.panel h2 svg { vertical-align: -2px; margin-right: 0.3rem; }
+.analisis { max-width: 72ch; display: grid; gap: 0.5rem; }
+.analisis h3 { font-size: 0.9rem; font-weight: 600; margin-top: 0.6rem; }
+.analisis ul { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.25rem; }
 .rejilla { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
 .rejilla .panel { margin-bottom: 0; }
 

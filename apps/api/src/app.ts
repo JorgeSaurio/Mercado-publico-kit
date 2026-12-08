@@ -16,6 +16,7 @@ import {
   hoyEnChile,
   validarRut,
 } from '@mp/sdk';
+import { AgentesError, type AnalizadorLicitaciones } from './agentes.js';
 import { openapi } from './openapi.js';
 import { ServicioMercadoPublico, fechaValida } from './servicio.js';
 
@@ -37,6 +38,14 @@ export interface OpcionesApp {
    * instancias. Sin él, cada proceso cuenta en memoria. `prefijo` distingue cada limitador.
    */
   crearStoreRateLimit?: (prefijo: string) => Store;
+  /** Análisis con IA (servicio de agentes). Sin él, la ruta /licitaciones/:codigo/analisis responde 404. */
+  analizador?: AnalizadorLicitaciones;
+  /** Análisis nuevos (que llaman al modelo) por IP y hora. */
+  limiteAnalisisPorHora?: number;
+  /** Análisis nuevos por hora sumando a todos los clientes: acota el gasto en la API del modelo. */
+  limiteAnalisisGlobalPorHora?: number;
+  /** Análisis nuevos por día sumando a todos los clientes: tope de gasto diario. */
+  limiteAnalisisGlobalPorDia?: number;
 }
 
 /** Inicio de los datos disponibles en la API de Mercado Público. */
@@ -220,10 +229,48 @@ export function crearApp(o: OpcionesApp) {
     message: { error: 'El servicio alcanzó su límite de consultas nuevas de esta hora. Intenta más tarde.' },
   });
 
+  /**
+   * Límites del análisis con IA: cada análisis nuevo cuesta dinero en la API del modelo. Solo cuentan
+   * las peticiones que llegaron a llamarlo (res.locals.llamoModelo); un análisis en caché es gratis.
+   */
+  const noLlamoModelo = (_req: Request, res: Response) => res.locals.llamoModelo !== true;
+  const opcionesAnalisis: Partial<OpcionesRateLimit> = {
+    skipSuccessfulRequests: true,
+    requestWasSuccessful: noLlamoModelo,
+    // Rechazada antes de consultar Mercado Público: no descuenta los límites de costo de la cuota
+    handler: (_req, res, _next, opciones) => {
+      res.locals.sinCosto = true;
+      res.status(opciones.statusCode).json(opciones.message);
+    },
+  };
+  const limiteAnalisis = limitador('analisis', {
+    ...opcionesAnalisis,
+    windowMs: 60 * 60_000,
+    limit: o.limiteAnalisisPorHora ?? 10,
+    message: { error: 'Has pedido demasiados análisis nuevos en la última hora. Intenta más tarde.' },
+  });
+  const limiteAnalisisGlobal = limitador('analisis-global', {
+    ...opcionesAnalisis,
+    windowMs: 60 * 60_000,
+    limit: o.limiteAnalisisGlobalPorHora ?? 100,
+    keyGenerator: () => 'global',
+    standardHeaders: false,
+    message: { error: 'El servicio alcanzó su límite de análisis de esta hora. Intenta más tarde.' },
+  });
+  // Tope de gasto diario: el horario solo no basta (24 × el límite horario)
+  const limiteAnalisisDiario = limitador('analisis-dia', {
+    ...opcionesAnalisis,
+    windowMs: 24 * 60 * 60_000,
+    limit: o.limiteAnalisisGlobalPorDia ?? 300,
+    keyGenerator: () => 'global',
+    standardHeaders: false,
+    message: { error: 'El servicio alcanzó su límite de análisis de hoy. Intenta mañana.' },
+  });
+
   // ─── Rutas ───────────────────────────────────────────────────────
 
   api.get('/salud', (_req, res) => {
-    res.json({ ok: true, modo: o.modoMock ? 'mock' : 'real', hoy: hoyEnChile() });
+    res.json({ ok: true, modo: o.modoMock ? 'mock' : 'real', hoy: hoyEnChile(), analisis: !!o.analizador });
   });
 
   // Intentos fallidos de token de admin por IP: frena la fuerza bruta sobre ADMIN_TOKEN
@@ -265,6 +312,22 @@ export function crearApp(o: OpcionesApp) {
     cacheHttp(res, valor ? 300 : 60, desdeCache, actualizado); // 404: caché corta (puede publicarse luego)
     if (!valor) throw new ErrorHttp(404, `No se encontró la licitación ${codigo}`);
     res.json(valor);
+  });
+
+  api.get('/licitaciones/:codigo/analisis', limiteAnalisis, limiteAnalisisGlobal, limiteAnalisisDiario, async (req, res) => {
+    if (!o.analizador) throw new ErrorHttp(404, 'El análisis con IA no está habilitado en este servidor');
+    const codigo = parsear(CodigoParam, req.params.codigo);
+    const lic = await servicio.licitacion(codigo);
+    // X-Cache refleja la consulta a Mercado Público (es lo que mide limiteCosto)
+    res.set('X-Cache', lic.desdeCache ? 'HIT' : 'MISS');
+    if (!lic.valor) throw new ErrorHttp(404, `No se encontró la licitación ${codigo}`);
+    const r = await o.analizador.analizar(lic.valor, () => {
+      res.locals.llamoModelo = true;
+    });
+    // Privado: el análisis no cambia por usuario, pero no conviene que lo guarden CDNs intermedios
+    res.set('Cache-Control', 'private, max-age=3600');
+    res.set('X-Analisis-Cache', r.desdeCache ? 'HIT' : 'MISS');
+    res.json({ ...r.valor, desdeCache: r.desdeCache });
   });
 
   api.get('/ordenes-compra', async (req, res) => {
@@ -323,6 +386,11 @@ export function crearApp(o: OpcionesApp) {
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof ErrorHttp) {
       res.status(err.status).json({ error: err.message, detalles: err.detalles });
+      return;
+    }
+    if (err instanceof AgentesError) {
+      if (err.reintentarSeg) res.set('Retry-After', String(err.reintentarSeg));
+      res.status(err.status).json({ error: err.message });
       return;
     }
     if (err instanceof CuotaAgotadaError) {

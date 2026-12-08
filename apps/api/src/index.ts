@@ -1,4 +1,5 @@
 import { MercadoPublicoClient } from '@mp/sdk';
+import { AnalizadorLicitaciones, ClienteAgentesHttp } from './agentes.js';
 import { crearApp } from './app.js';
 import { CacheMemoria, CacheRedis, type Cache } from './cache.js';
 import { cargarConfig } from './config.js';
@@ -53,6 +54,25 @@ const fuente: FuenteDatos = cfg.MP_MOCK
 
 const servicio = new ServicioMercadoPublico(fuente, { cache, repo });
 
+// ─── Agentes (opcional): análisis con IA ───────────────────────────
+// Caché propia con candado largo: un análisis tarda más que una consulta a Mercado Público, y sin
+// candado dos instancias pagarían dos veces el mismo análisis.
+const analizador =
+  cfg.AGENTES_URL && cfg.AGENTES_TOKEN
+    ? new AnalizadorLicitaciones(
+        new ClienteAgentesHttp(cfg.AGENTES_URL, cfg.AGENTES_TOKEN),
+        redis
+          ? new CacheRedis(redis, {
+              prefijo: 'mp:ana:',
+              candadoMs: 240_000,
+              esperaMaxMs: 210_000,
+              circuito,
+              respaldo: new CacheMemoria(200, 2_000_000),
+            })
+          : new CacheMemoria(500, 5_000_000),
+      )
+    : undefined;
+
 const app = crearApp({
   servicio,
   corsOrigins: cfg.CORS_ORIGINS,
@@ -64,12 +84,17 @@ const app = crearApp({
   modoMock: cfg.MP_MOCK,
   tokenAdmin: cfg.ADMIN_TOKEN,
   crearStoreRateLimit: circuito ? (prefijo) => new StoreRedisResiliente(circuito, `mp:rl:${prefijo}:`) : undefined,
+  analizador,
+  limiteAnalisisPorHora: cfg.AGENTES_ANALISIS_POR_HORA,
+  limiteAnalisisGlobalPorHora: cfg.AGENTES_ANALISIS_GLOBAL_POR_HORA,
+  limiteAnalisisGlobalPorDia: cfg.AGENTES_ANALISIS_GLOBAL_POR_DIA,
 });
 
 const server = app.listen(cfg.PORT, () => {
   console.log(
     `API Mercado Público escuchando en http://localhost:${cfg.PORT}/api/v1  (modo ${cfg.MP_MOCK ? 'MOCK' : 'REAL'}, ` +
-      `caché ${redis ? 'Redis' : 'memoria'}, histórico ${repo ? 'Postgres' : 'desactivado'})`,
+      `caché ${redis ? 'Redis' : 'memoria'}, histórico ${repo ? 'Postgres' : 'desactivado'}, ` +
+      `análisis IA ${analizador ? 'activado' : 'desactivado'})`,
   );
 });
 

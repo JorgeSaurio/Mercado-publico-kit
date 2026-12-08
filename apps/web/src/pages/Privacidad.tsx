@@ -63,6 +63,14 @@ export default function Privacidad() {
           dirección de proveedores, y se elimina automáticamente tras el plazo de retención configurado (por defecto, dos años
           desde su última actualización).
         </dd>
+        <dt>Análisis con IA (si el servidor lo tiene activado)</dt>
+        <dd>
+          Solo cuando tocas «Analizar licitación», el servidor envía a Anthropic (proveedor del modelo Claude, que actúa como
+          encargado del tratamiento) los datos públicos de esa licitación: nombre, descripción, organismo, fechas, condiciones e
+          ítems. No se envían datos de contacto, RUT de personas ni proveedores adjudicados, ni nada sobre ti; los correos,
+          teléfonos y RUT que aparezcan dentro de los textos se reemplazan antes del envío. El resultado se
+          guarda en la caché del servidor hasta 7 días.
+        </dd>
         <dt>Dirección IP</dt>
         <dd>
           Se usa solo en memoria (sin escribirse en disco) para limitar el número de consultas y proteger el servicio frente a

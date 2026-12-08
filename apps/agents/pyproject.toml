@@ -1,0 +1,40 @@
+[project]
+name = "mp-agentes"
+version = "0.1.0"
+description = "Servicio de agentes (análisis con Claude) para Mercado Público Kit. Solo se expone a la API Node por la red interna."
+requires-python = ">=3.13"
+dependencies = [
+    "anthropic>=2.15.0",
+    "fastapi>=0.165.0",
+    "pydantic-settings>=2.16.3",
+    "tzdata>=2026.6",
+    "uvicorn>=0.55.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
+
+[tool.uv]
+package = false
+# Igual que min-release-age en .npmrc: no instala versiones publicadas hace menos de 7 días
+# (ventana para que se detecte y retire un paquete comprometido)
+exclude-newer = "7 days"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "ASYNC"]
+ignore = ["S101"]

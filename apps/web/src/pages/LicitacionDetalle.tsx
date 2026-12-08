@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { CODIGOS_ESTADO_LICITACION, TIPOS_LICITACION } from '@mp/sdk';
 import { ArrowLeft, ExternalLink, Share2 } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { AnalisisIA } from '../AnalisisIA';
 import { api } from '../api';
 import { BotonFavorito, Cargando, Dato, ErrorCaja, Estado, Plazo } from '../components';
 import { dinero, fecha, numero, urlFichaLicitacion, urlOficialSegura } from '../formato';
@@ -52,6 +53,8 @@ export default function LicitacionDetalle() {
       </header>
 
       {l.Descripcion && <p className="descripcion">{l.Descripcion}</p>}
+
+      <AnalisisIA codigo={l.CodigoExterno} />
 
       <div className="rejilla">
         <section className="panel">

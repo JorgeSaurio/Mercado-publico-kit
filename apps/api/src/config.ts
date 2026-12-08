@@ -49,6 +49,20 @@ const Esquema = z.object({
     .or(z.literal('').transform(() => undefined)),
   /** Token (mín. 24 caracteres) para ver el detalle de /api/v1/estado con Authorization: Bearer. */
   ADMIN_TOKEN: z.string().min(24, 'ADMIN_TOKEN debe tener al menos 24 caracteres').optional(),
+  /** Servicio de agentes (apps/agents), p. ej. http://agentes:8000. Sin él, el análisis con IA queda desactivado. */
+  AGENTES_URL: z
+    .string()
+    .regex(/^https?:\/\//, 'AGENTES_URL debe empezar con http:// o https://')
+    .optional()
+    .or(z.literal('').transform(() => undefined)),
+  /** Secreto compartido con el servicio de agentes (mín. 32 caracteres). */
+  AGENTES_TOKEN: z.string().min(32, 'AGENTES_TOKEN debe tener al menos 32 caracteres').optional(),
+  /** Análisis nuevos (que llaman al modelo) por IP y hora. */
+  AGENTES_ANALISIS_POR_HORA: z.coerce.number().int().positive().default(10),
+  /** Análisis nuevos por hora sumando a todos los clientes (acota el gasto en la API del modelo). */
+  AGENTES_ANALISIS_GLOBAL_POR_HORA: z.coerce.number().int().positive().default(100),
+  /** Análisis nuevos por día sumando a todos los clientes (tope de gasto diario). */
+  AGENTES_ANALISIS_GLOBAL_POR_DIA: z.coerce.number().int().positive().default(300),
 });
 
 export type Config = z.infer<typeof Esquema>;
@@ -59,6 +73,9 @@ export function cargarConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(
       'Falta MP_TICKET. Copia .env.example a .env y agrega tu ticket, o usa MP_MOCK=true para datos de ejemplo.',
     );
+  }
+  if (cfg.AGENTES_URL && !cfg.AGENTES_TOKEN) {
+    throw new Error('AGENTES_URL requiere AGENTES_TOKEN (el mismo valor que usa el servicio de agentes).');
   }
   if (cfg.NODE_ENV === 'production' && cfg.CORS_ORIGINS.includes('*')) {
     throw new Error('CORS_ORIGINS="*" no está permitido en producción: indica los orígenes exactos.');

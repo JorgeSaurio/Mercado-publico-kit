@@ -9,6 +9,9 @@ services:
       # Se arman con las contraseñas del .env (usa valores hexadecimales: openssl rand -hex 24)
       REDIS_URL: redis://:${REDIS_PASSWORD:?Define REDIS_PASSWORD en .env}@redis:6379/0
       DATABASE_URL: postgres://mp:${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}@postgres:5432/mercado_publico
+      # Análisis con IA: define AGENTES_URL=http://agentes:8000 y AGENTES_TOKEN en .env, y levanta con
+      # `docker compose --profile agentes up`. Vacío = desactivado.
+      AGENTES_URL: ${AGENTES_URL:-}
       # Actívalo SOLO si hay un proxy (Nginx, Traefik, Cloud Run…) delante y el puerto 3001 no está expuesto
       # a internet. Si no, cualquiera puede falsificar X-Forwarded-For y saltarse el rate limit.
       # TRUST_PROXY: "1"
@@ -17,7 +20,7 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
-    networks: [publica, interna]
+    networks: [publica, interna, agentes]
     restart: unless-stopped
     # Endurecimiento del contenedor
     read_only: true
@@ -100,11 +103,42 @@ services:
     mem_limit: 1g
     shm_size: 128m
 
+  # Servicio de agentes (Python/FastAPI): análisis con Claude. Opcional (perfil "agentes").
+  # No recibe el ticket de Mercado Público ni credenciales de Redis/Postgres: solo los datos que le envía
+  # el backend. Sin puerto publicado: solo el backend lo alcanza, por la red "agentes".
+  agentes:
+    build: ./apps/agents
+    profiles: [agentes]
+    # Sin ":?" (se evaluaría aunque el perfil esté apagado). El servicio no arranca si AGENTES_TOKEN
+    # falta o tiene menos de 32 caracteres; sin ANTHROPIC_API_KEY cada análisis responde 503.
+    environment:
+      AGENTES_TOKEN: ${AGENTES_TOKEN:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # AGENTES_MODELO: claude-opus-5-5
+      # AGENTES_ESFUERZO: medium
+    # "egreso" da salida a internet (la necesita para la API de Anthropic). No filtra destinos: para
+    # limitarla a api.anthropic.com usa un proxy de egreso (HTTPS_PROXY) o reglas de firewall del host.
+    networks: [agentes, egreso]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 100
+    mem_limit: 384m
+
 networks:
   publica: {}
   # Sin salida a internet: Redis y Postgres solo son alcanzables desde el backend
   interna:
     internal: true
+  # Backend ↔ agentes, sin salida a internet
+  agentes:
+    internal: true
+  egreso: {}
 
 volumes:
   pgdata: {}

@@ -55,8 +55,36 @@ export interface EstadoServidor {
   cuota: { porcentaje: number };
 }
 
+export interface Salud {
+  ok: boolean;
+  modo: 'mock' | 'real';
+  /** El servidor tiene activado el análisis con IA. */
+  analisis?: boolean;
+}
+
+/** Salida del servicio de agentes (apps/agents/agentes/modelos.py: AnalisisLicitacion). */
+export interface AnalisisLicitacion {
+  resumen: string;
+  que_se_compra: string[];
+  requisitos_y_condiciones: string[];
+  fechas_clave: { hito: string; fecha: string }[];
+  riesgos_y_alertas: string[];
+  preguntas_para_el_comprador: string[];
+  complejidad: 'baja' | 'media' | 'alta';
+  perfil_proveedor: string;
+}
+
+export interface RespuestaAnalisis {
+  analisis: AnalisisLicitacion;
+  modelo: string;
+  generado: string;
+  desdeCache: boolean;
+}
+
 export const api = {
+  salud: () => get<Salud>('/salud'),
   estado: () => get<EstadoServidor>('/estado'),
+  analisisLicitacion: (codigo: string) => get<RespuestaAnalisis>(`/licitaciones/${encodeURIComponent(codigo)}/analisis`),
   licitaciones: (p: ParamsBusqueda) => get<Pagina<LicitacionResumen>>('/licitaciones', { ...p }),
   licitacion: (codigo: string) => get<Licitacion>(`/licitaciones/${encodeURIComponent(codigo)}`),
   ordenes: (p: ParamsBusqueda) => get<Pagina<OrdenCompraResumen>>('/ordenes-compra', { ...p }),

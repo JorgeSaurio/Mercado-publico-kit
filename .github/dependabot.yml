@@ -49,6 +49,28 @@ updates:
     cooldown:
       default-days: 7
 
+  # Servicio de agentes (Python, uv.lock)
+  - package-ecosystem: uv
+    directory: /apps/agents
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      menores:
+        applies-to: version-updates
+        update-types: [minor, patch]
+      seguridad:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /apps/agents
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
   # Imágenes de Redis y Postgres en docker-compose.yml y docker-compose.dev.yml
   - package-ecosystem: docker-compose
     directory: /

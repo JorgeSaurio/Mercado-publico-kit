@@ -58,6 +58,20 @@ export const openapi = {
         responses: { '200': { description: 'Licitación completa (fechas, comprador, ítems, adjudicación)' }, '404': { description: 'No existe' }, ...errores },
       },
     },
+    '/licitaciones/{codigo}/analisis': {
+      get: {
+        summary: 'Análisis con IA de una licitación (si el servicio de agentes está activado)',
+        parameters: [{ name: 'codigo', in: 'path', required: true, schema: { type: 'string' }, example: '1509-5-L114' }],
+        responses: {
+          ...errores,
+          '200': { description: 'Resumen, condiciones, fechas clave, riesgos y preguntas sugeridas. Cabecera X-Analisis-Cache: HIT/MISS' },
+          '404': { description: 'La licitación no existe o el análisis no está habilitado' },
+          '422': { description: 'El modelo no pudo analizar la licitación' },
+          '503': { description: 'Servicio de análisis no disponible (ver Retry-After)' },
+          '504': { description: 'El análisis tardó demasiado' },
+        },
+      },
+    },
     '/ordenes-compra': {
       get: {
         summary: 'Buscar órdenes de compra',
