@@ -1,4 +1,4 @@
-import { Redis } from 'ioredis';
+import { Redis, ReplyError } from 'ioredis';
 import type { AlmacenCuota } from '@mp/sdk';
 
 /**
@@ -52,13 +52,17 @@ export class CircuitoRedis {
     this.abiertoHasta = Date.now() + this.pausaMs;
   }
 
-  /** Ejecuta contra Redis si el circuito está cerrado; si falla, lo abre y relanza el error. */
+  /**
+   * Ejecuta contra Redis si el circuito está cerrado. Si Redis no responde (timeout, conexión),
+   * abre el circuito; si Redis respondió con un error (ReplyError: comando inválido, tipo de
+   * clave incorrecto…), Redis está sano y solo se relanza.
+   */
   async ejecutar<T>(fn: (redis: Redis) => Promise<T>): Promise<T> {
     if (!this.usable()) throw new Error('Redis no disponible (circuito abierto)');
     try {
       return await fn(this.redis);
     } catch (e) {
-      this.abrir();
+      if (!(e instanceof ReplyError)) this.abrir();
       throw e;
     }
   }

@@ -224,42 +224,41 @@ export class CacheRedis implements Cache {
   private async cargarConCandado<T>(clave: string, ttlMs: number, cargar: () => Promise<T>): Promise<ResultadoCache<T>> {
     const candado = this.k(`__lock:${clave}`);
     const token = `${process.pid}:${Math.random().toString(36).slice(2)}`;
-    let tengoCandado = true;
+    const acierto = (g: { valor: T; creado: number }): ResultadoCache<T> => {
+      this.contar('aciertos');
+      return { valor: g.valor, desdeCache: true, actualizado: new Date(g.creado) };
+    };
+    const limite = Date.now() + this.esperaMaxMs;
+    let tengoCandado = false;
+
+    // Solo se carga con el candado tomado. Si el dueño lo suelta (terminó o falló), se relee el
+    // valor y se vuelve a intentar SET NX: así nunca cargan dos instancias a la vez.
+    // Se carga sin candado únicamente si Redis falla o vence la espera máxima.
     try {
-      tengoCandado = (await this.redis.set(candado, token, 'PX', this.candadoMs, 'NX')) === 'OK';
-      if (tengoCandado) {
-        // Doble verificación: otra instancia pudo terminar de cargar y soltar el candado
-        // entre nuestra lectura y el SET NX.
+      espera: for (;;) {
+        tengoCandado = (await this.redis.set(candado, token, 'PX', this.candadoMs, 'NX')) === 'OK';
+        // Doble verificación: otra instancia pudo guardar el valor y soltar el candado entre
+        // nuestra última lectura y el SET NX.
         const g = await this.leer<T>(clave);
         if (g) {
-          await this.soltar(candado, token);
-          this.contar('aciertos');
-          return { valor: g.valor, desdeCache: true, actualizado: new Date(g.creado) };
+          if (tengoCandado) await this.soltar(candado, token);
+          return acierto(g);
         }
+        if (tengoCandado) break;
+
+        // Otra instancia está consultando: esperar su resultado en vez de gastar cuota
+        let pausa = 50;
+        while (Date.now() < limite) {
+          await esperar(pausa);
+          pausa = Math.min(pausa * 2, 500);
+          const g2 = await this.leer<T>(clave);
+          if (g2) return acierto(g2);
+          if (!(await this.redis.exists(candado))) continue espera; // se liberó: reintentar tomarlo
+        }
+        break; // espera vencida
       }
     } catch (e) {
       this.fallo('lock', e);
-    }
-
-    if (!tengoCandado) {
-      // Otra instancia ya está consultando: esperar su resultado en vez de gastar cuota
-      const limite = Date.now() + this.esperaMaxMs;
-      let pausa = 50;
-      while (Date.now() < limite) {
-        await esperar(pausa);
-        pausa = Math.min(pausa * 2, 500);
-        try {
-          const g = await this.leer<T>(clave);
-          if (g) {
-            this.contar('aciertos');
-            return { valor: g.valor, desdeCache: true, actualizado: new Date(g.creado) };
-          }
-          if (!(await this.redis.exists(candado))) break; // la otra instancia falló: cargar aquí
-        } catch (e) {
-          this.fallo('wait', e);
-          break;
-        }
-      }
     }
 
     this.contar('fallos');

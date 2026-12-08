@@ -168,6 +168,12 @@ describe.skipIf(!URL_REDIS)('Redis (integración)', () => {
     }
   }, 15_000);
 
+  it('un error de respuesta de Redis no abre el circuito', async () => {
+    const circuito = new CircuitoRedis(await listo());
+    await expect(circuito.ejecutar((r) => r.call('COMANDO-INEXISTENTE'))).rejects.toThrow();
+    expect(circuito.usable()).toBe(true);
+  });
+
   it('cuenta la cuota diaria de forma atómica', async () => {
     const almacen = almacenCuotaRedis(new CircuitoRedis(await listo()), prefijo + 'cuota:');
     const totales = await Promise.all(Array.from({ length: 20 }, () => almacen.incrementar('2026-12-08')));
