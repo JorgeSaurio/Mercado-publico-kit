@@ -1,6 +1,6 @@
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
-import { hoyEnChile } from '@mp/sdk';
+import { CuotaAgotadaError, MercadoPublicoError, ServicioNoDisponibleError, hoyEnChile } from '@mp/sdk';
 import { crearApp, type OpcionesApp } from '../src/app.js';
 import { crearFuenteMock } from '../src/mock.js';
 import { ServicioMercadoPublico } from '../src/servicio.js';
@@ -42,6 +42,52 @@ describe('límite de consultas nuevas (#6)', () => {
     const { app: a } = app({ limiteConsultasNuevasPorHora: 7, limiteConsultasNuevasGlobalPorHora: 999 });
     const r = await request(a).get('/api/v1/licitaciones?estado=activas');
     expect(r.headers['ratelimit'] ?? '').not.toContain('999');
+  });
+});
+
+describe('errores sin costo no descuentan presupuesto (#23)', () => {
+  it('circuito abierto / cola llena / cuota agotada no agotan los límites de costo', async () => {
+    const { app: a, fuente } = app({ limiteConsultasNuevasPorHora: 2, limiteConsultasNuevasGlobalPorHora: 2 });
+    const espia = vi.spyOn(fuente, 'obtenerLicitacion');
+    espia.mockRejectedValue(new ServicioNoDisponibleError('Mercado Público no está respondiendo.'));
+    const codigos: number[] = [];
+    for (let i = 1; i <= 4; i++) codigos.push((await request(a).get(`/api/v1/licitaciones/9999-${i}-L126`)).status);
+    espia.mockRejectedValue(new CuotaAgotadaError(10));
+    for (let i = 5; i <= 6; i++) codigos.push((await request(a).get(`/api/v1/licitaciones/9999-${i}-L126`)).status);
+    expect(codigos).toEqual([503, 503, 503, 503, 429, 429]);
+
+    // Mercado Público vuelve: el presupuesto sigue intacto (sin el arreglo, aquí ya habría 429)
+    espia.mockRestore();
+    const tras = [
+      (await request(a).get('/api/v1/licitaciones/9999-7-L126')).status,
+      (await request(a).get('/api/v1/licitaciones/9999-8-L126')).status,
+      (await request(a).get('/api/v1/licitaciones/9999-9-L126')).status,
+    ];
+    expect(tras).toEqual([404, 404, 429]);
+  });
+
+  it('el 503 sin costo informa Retry-After y el mensaje del SDK', async () => {
+    const { app: a, fuente } = app();
+    vi.spyOn(fuente, 'obtenerOrdenCompra').mockRejectedValue(new ServicioNoDisponibleError('Hay demasiadas consultas en espera.'));
+    const r = await request(a).get('/api/v1/ordenes-compra/1-1-SE26');
+    expect(r.status).toBe(503);
+    expect(r.headers['retry-after']).toBe('30');
+    expect(r.body.error).toMatch(/en espera/);
+  });
+
+  it('una falla real de Mercado Público (sí llamó a la API) sigue contando', async () => {
+    const { app: a, fuente } = app({ limiteConsultasNuevasPorHora: 2 });
+    vi.spyOn(fuente, 'obtenerLicitacion').mockRejectedValue(new MercadoPublicoError('error interno', { status: 500 }));
+    const codigos: number[] = [];
+    for (let i = 1; i <= 3; i++) codigos.push((await request(a).get(`/api/v1/licitaciones/9999-${i}-L126`)).status);
+    expect(codigos).toEqual([502, 502, 429]);
+  });
+
+  it('los 404 se cachean poco tiempo en navegadores y CDN', async () => {
+    const { app: a } = app();
+    const r = await request(a).get('/api/v1/licitaciones/9999-1-L126');
+    expect(r.status).toBe(404);
+    expect(r.headers['cache-control']).toContain('max-age=60,');
   });
 });
 

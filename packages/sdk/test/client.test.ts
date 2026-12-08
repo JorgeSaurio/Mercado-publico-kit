@@ -136,6 +136,42 @@ describe('MercadoPublicoClient', () => {
     expect(c.estadoCuota().usadas).toBe(3);
   });
 
+  it('medio-abierto: una sola petición de prueba por apertura y pausa exponencial', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const fetchMock = vi.fn(async () => ok({ error: 'caída' }, 503));
+      const c = crear(fetchMock as any, { reintentos: 0, circuito: { fallos: 3, pausaMs: 1_000, pausaMaxMs: 4_000 } });
+      for (let i = 0; i < 3; i++) await c.licitacionesActivas().catch(() => undefined);
+      expect(fetchMock).toHaveBeenCalledTimes(3); // abre tras 3 caídas
+
+      const aperturas: number[] = [];
+      for (const pausa of [1_000, 2_000, 4_000, 4_000]) {
+        await expect(c.licitacionesActivas()).rejects.toThrow(/no está respondiendo/); // abierto: 0 llamadas
+        vi.setSystemTime(Date.now() + pausa - 1);
+        await expect(c.licitacionesActivas()).rejects.toThrow(/no está respondiendo/); // aún dentro de la pausa
+        vi.setSystemTime(Date.now() + 1);
+        const antes = fetchMock.mock.calls.length;
+        await c.licitacionesActivas().catch(() => undefined); // prueba: falla y reabre
+        await c.licitacionesActivas().catch(() => undefined); // ya abierto de nuevo
+        aperturas.push(fetchMock.mock.calls.length - antes);
+      }
+      expect(aperturas).toEqual([1, 1, 1, 1]); // 1 llamada por apertura; pausas 1 s, 2 s, 4 s y tope 4 s
+
+      // si la API vuelve, la prueba tiene éxito y el circuito se cierra del todo
+      fetchMock.mockImplementation(async () => ok(listado([])));
+      vi.setSystemTime(Date.now() + 4_000);
+      await expect(c.licitacionesActivas()).resolves.toBeDefined();
+      fetchMock.mockImplementation(async () => ok({ error: 'caída' }, 503));
+      await c.licitacionesActivas().catch(() => undefined);
+      await c.licitacionesActivas().catch(() => undefined);
+      // cerrado: vuelven a hacer falta 3 caídas para abrir
+      await expect(c.licitacionesActivas()).rejects.toMatchObject({ status: 503 });
+      expect(fetchMock.mock.calls.length).toBe(3 + 4 + 1 + 3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('el circuito corta también los reintentos en curso', async () => {
     const fetchMock = vi.fn(async () => ok({ error: 'caída' }, 503));
     const c = crear(fetchMock as any, { reintentos: 3, circuito: { fallos: 2, pausaMs: 60_000 } });

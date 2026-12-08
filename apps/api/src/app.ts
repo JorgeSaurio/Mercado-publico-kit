@@ -12,6 +12,7 @@ import {
   ESTADOS_LICITACION,
   ESTADOS_OC,
   MercadoPublicoError,
+  ServicioNoDisponibleError,
   hoyEnChile,
   validarRut,
 } from '@mp/sdk';
@@ -191,8 +192,10 @@ export function crearApp(o: OpcionesApp) {
    * Límite por COSTO: solo cuentan las respuestas que no salieron de caché (las que gastan cuota
    * del ticket). Evita que un cliente agote las 10.000 peticiones diarias variando fecha/organismo/código.
    */
-  // "exitosa" = no costó cuota (hit de caché o rechazada por validación antes de llegar a la API)
-  const noCostoCuota = (_req: Request, res: Response) => res.getHeader('X-Cache') === 'HIT' || res.statusCode === 400;
+  // "exitosa" = no costó cuota: hit de caché, rechazada por validación, o rechazada por el cliente
+  // sin llamar a la API (circuito abierto, cola llena, cuota agotada → res.locals.sinCosto)
+  const noCostoCuota = (_req: Request, res: Response) =>
+    res.getHeader('X-Cache') === 'HIT' || res.statusCode === 400 || res.locals.sinCosto === true;
   const limiteCosto = limitador('costo', {
     windowMs: 60 * 60_000,
     limit: o.limiteConsultasNuevasPorHora ?? 150,
@@ -258,7 +261,7 @@ export function crearApp(o: OpcionesApp) {
     const codigo = parsear(CodigoParam, req.params.codigo);
     const { valor, desdeCache, actualizado } = await servicio.licitacion(codigo);
     // Antes del 404: un 404 servido desde caché no debe contar como consulta nueva (limiteCosto)
-    cacheHttp(res, 300, desdeCache, actualizado);
+    cacheHttp(res, valor ? 300 : 60, desdeCache, actualizado); // 404: caché corta (puede publicarse luego)
     if (!valor) throw new ErrorHttp(404, `No se encontró la licitación ${codigo}`);
     res.json(valor);
   });
@@ -274,7 +277,7 @@ export function crearApp(o: OpcionesApp) {
     const codigo = parsear(CodigoParam, req.params.codigo);
     const { valor, desdeCache, actualizado } = await servicio.ordenCompra(codigo);
     // Antes del 404: un 404 servido desde caché no debe contar como consulta nueva (limiteCosto)
-    cacheHttp(res, 300, desdeCache, actualizado);
+    cacheHttp(res, valor ? 300 : 60, desdeCache, actualizado); // 404: caché corta (puede publicarse luego)
     if (!valor) throw new ErrorHttp(404, `No se encontró la orden de compra ${codigo}`);
     res.json(valor);
   });
@@ -284,7 +287,7 @@ export function crearApp(o: OpcionesApp) {
     if (!RutParam.test(rut) || !validarRut(rut)) throw new ErrorHttp(400, 'RUT inválido. Revisa el dígito verificador.');
     const { valor, desdeCache, actualizado } = await servicio.proveedor(rut);
     // Antes del 404: un 404 servido desde caché no debe contar como consulta nueva (limiteCosto)
-    cacheHttp(res, 3600, desdeCache, actualizado);
+    cacheHttp(res, valor ? 3600 : 60, desdeCache, actualizado); // 404: caché corta (puede publicarse luego)
     if (!valor) throw new ErrorHttp(404, 'El RUT no está registrado como proveedor en Mercado Público');
     res.json(valor);
   });
@@ -322,7 +325,16 @@ export function crearApp(o: OpcionesApp) {
       return;
     }
     if (err instanceof CuotaAgotadaError) {
+      res.locals.sinCosto = true; // rechazada antes de llamar a la API
       res.status(429).json({ error: 'Se agotó la cuota diaria de consultas a Mercado Público. Vuelve mañana.' });
+      return;
+    }
+    if (err instanceof ServicioNoDisponibleError) {
+      // Circuito abierto o cola llena: no se llamó a la API, así que no descuenta los límites de costo.
+      // Si contara, con Mercado Público caído el tráfico normal agotaría el presupuesto global.
+      res.locals.sinCosto = true;
+      res.set('Retry-After', '30');
+      res.status(503).json({ error: err.message });
       return;
     }
     if (err instanceof MercadoPublicoError) {

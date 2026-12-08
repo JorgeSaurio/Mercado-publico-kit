@@ -173,4 +173,5 @@ TEST_REDIS_URL=redis://localhost:6379/15 TEST_DATABASE_URL=postgres://mp:mp_dev@
 - Filtrar por organismo o proveedor **exige una fecha**; si no la indicas, se usa la de hoy.
 - ChileCompra recomienda las descargas masivas entre 22:00 y 07:00, y puede modificar o suspender el servicio.
 - La **Compra Ágil** tiene documentación aparte y no está incluida.
+- **Presupuesto global de consultas nuevas** (`CLIENT_MISS_GLOBAL_PER_HOUR`): protege la cuota del día ante muchas IP, pero quien controle muchas subredes (p. ej. un /48 IPv6 = 256 subredes /56) puede agotarlo durante esa hora. Es un compromiso aceptado: el resto del servicio sigue respondiendo desde caché y Postgres, y la cuota diaria no se agota.
 - Este proyecto no es un servicio oficial de ChileCompra.

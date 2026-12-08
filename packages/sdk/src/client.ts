@@ -1,6 +1,6 @@
 import { MP_BASE_URL, MP_DAILY_LIMIT } from './constants.js';
 import type { EstadoLicitacion, EstadoOrdenCompra } from './constants.js';
-import { CuotaAgotadaError, MercadoPublicoError, esErrorTransitorio } from './errors.js';
+import { CuotaAgotadaError, MercadoPublicoError, ServicioNoDisponibleError, esErrorTransitorio } from './errors.js';
 import type {
   Empresa,
   FiltrosListado,
@@ -36,9 +36,10 @@ export interface OpcionesCliente {
   maxCola?: number;
   /**
    * Circuit breaker: tras `fallos` caídas seguidas de la API (red, timeout, 5xx), deja de llamarla
-   * durante `pausaMs` y responde 503 sin gastar cuota. Por defecto 5 fallos y 30 s.
+   * durante `pausaMs` y responde 503 sin gastar cuota. Luego deja pasar UNA petición de prueba: si
+   * falla, reabre con el doble de pausa (hasta `pausaMaxMs`). Por defecto 5 fallos, 30 s y 10 min.
    */
-  circuito?: { fallos?: number; pausaMs?: number };
+  circuito?: { fallos?: number; pausaMs?: number; pausaMaxMs?: number };
 }
 
 /** Contador diario compartido entre procesos. `dia` es 'YYYY-MM-DD' en hora de Chile. */
@@ -78,6 +79,8 @@ export class MercadoPublicoClient {
   private readonly maxCola: number;
   private readonly umbralCircuito: number;
   private readonly pausaCircuitoMs: number;
+  private readonly pausaMaxCircuitoMs: number;
+  private aperturasSeguidas = 0;
 
   private cola: Promise<unknown> = Promise.resolve();
   private pendientes = 0;
@@ -102,6 +105,7 @@ export class MercadoPublicoClient {
     this.maxCola = opciones.maxCola ?? 50;
     this.umbralCircuito = opciones.circuito?.fallos ?? 5;
     this.pausaCircuitoMs = opciones.circuito?.pausaMs ?? 30_000;
+    this.pausaMaxCircuitoMs = Math.max(this.pausaCircuitoMs, opciones.circuito?.pausaMaxMs ?? 10 * 60_000);
   }
 
   // ─── Licitaciones ────────────────────────────────────────────────
@@ -237,7 +241,7 @@ export class MercadoPublicoClient {
     // sin límite y sigue gastando cuota aunque los usuarios ya se hayan ido.
     if (this.pendientes >= this.maxCola) {
       return Promise.reject(
-        new MercadoPublicoError('Hay demasiadas consultas en espera a Mercado Público. Intenta en unos segundos.', { status: 503 }),
+        new ServicioNoDisponibleError('Hay demasiadas consultas en espera a Mercado Público. Intenta en unos segundos.'),
       );
     }
     this.pendientes++;
@@ -263,20 +267,23 @@ export class MercadoPublicoClient {
     for (let intento = 0; intento <= this.reintentos; intento++) {
       // Circuito abierto: la API viene fallando; no se llama (ni se gasta cuota) durante la pausa
       if (this.circuitoAbierto()) {
-        throw new MercadoPublicoError('Mercado Público no está respondiendo. Intenta nuevamente en unos minutos.', {
-          status: 503,
-          cause: ultimoError,
-        });
+        throw new ServicioNoDisponibleError('Mercado Público no está respondiendo. Intenta nuevamente en unos minutos.', ultimoError);
       }
       try {
         const r = await this.ejecutar<T>(ruta, params, intento);
         this.fallosSeguidos = 0;
+        this.aperturasSeguidas = 0;
         return r;
       } catch (e) {
         ultimoError = e;
         if (MercadoPublicoClient.esCaida(e) && ++this.fallosSeguidos >= this.umbralCircuito) {
-          this.circuitoHasta = Date.now() + this.pausaCircuitoMs;
-          this.fallosSeguidos = 0;
+          // Pausa exponencial con tope: 30 s, 60 s, 120 s… hasta pausaMaxCircuitoMs
+          this.aperturasSeguidas++;
+          const pausa = Math.min(this.pausaCircuitoMs * 2 ** (this.aperturasSeguidas - 1), this.pausaMaxCircuitoMs);
+          this.circuitoHasta = Date.now() + pausa;
+          // Medio-abierto: tras la pausa basta UNA caída más para reabrir (una sola petición de
+          // prueba por apertura, no `umbral` peticiones). Un éxito cierra el circuito del todo.
+          this.fallosSeguidos = this.umbralCircuito - 1;
         }
         const reintentable = e instanceof MercadoPublicoError && e.reintentable;
         if (!reintentable || intento === this.reintentos) throw e;

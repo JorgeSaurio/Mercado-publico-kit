@@ -29,6 +29,17 @@ export class CuotaAgotadaError extends MercadoPublicoError {
 }
 
 /**
+ * El cliente rechazó la petición SIN llamar a la API (circuito abierto o cola llena):
+ * no gastó cuota. Status 503.
+ */
+export class ServicioNoDisponibleError extends MercadoPublicoError {
+  constructor(mensaje: string, cause?: unknown) {
+    super(mensaje, { status: 503, cause });
+    this.name = 'ServicioNoDisponibleError';
+  }
+}
+
+/**
  * Detecta si un mensaje de la API indica un problema transitorio.
  * La API no documenta códigos de error, así que se combina código y texto.
  */
