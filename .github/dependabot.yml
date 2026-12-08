@@ -7,16 +7,52 @@ updates:
     # Espera antes de proponer versiones recién publicadas (mitiga paquetes comprometidos)
     cooldown:
       default-days: 7
+    open-pull-requests-limit: 10
     groups:
-      dependencias:
+      # Parches y minors: un solo PR semanal, normalmente se mergea sin tocar código
+      menores:
+        applies-to: version-updates
+        update-types: [minor, patch]
+      # Seguridad: siempre en un PR propio, nunca bloqueado por otros cambios
+      seguridad:
+        applies-to: security-updates
         patterns: ["*"]
+    # Los majors llegan en PR individuales (uno por paquete) para evaluarlos por separado.
+    # Estos se aplazan a propósito: se migran en una rama planificada, no vía Dependabot.
+    ignore:
+      # Tipos alineados al runtime (Node 22 en Dockerfile y CI): subir solo junto con Node
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "react"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "react-dom"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/react*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+
+  # Imágenes de Redis y Postgres en docker-compose.yml y docker-compose.dev.yml
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
