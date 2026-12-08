@@ -129,7 +129,8 @@ export function crearApp(o: OpcionesApp) {
       standardHeaders: 'draft-7',
       legacyHeaders: false,
       // IPv6: un cliente controla al menos un /64 (normalmente un /56); se limita la subred entera
-      ipv6Subnet: 56,
+      // (express-rate-limit lo rechaza junto a un keyGenerator propio)
+      ...(opciones.keyGenerator ? {} : { ipv6Subnet: 56 }),
       ...(o.crearStoreRateLimit ? { store: o.crearStoreRateLimit(prefijo) } : {}),
       ...opciones,
     });
