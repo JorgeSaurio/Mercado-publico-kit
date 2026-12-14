@@ -1,5 +1,7 @@
 # Mercado Público Kit 🇨🇱
 
+Note: This repository is currently a practice project and is not intended for production use. If you run this project locally, keep your Mercado Público API key secure and always ensure your .env file is listed in .gitignore.
+
 A complete toolkit to work with the **public API of Mercado Público (ChileCompra)**, Chile's government procurement platform, and bring it to a **website** or a **mobile app**.
 
 ```
